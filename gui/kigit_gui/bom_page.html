@@ -191,15 +191,47 @@ th:hover .fbtn { border-color: var(--line); } th .fbtn.on { color: var(--accent)
 #fmenu input[type=text] { width: 100%; margin: 4px 0; } #fmenu .row { display: flex; justify-content: flex-end; margin-top: 6px; }
 #clearf { border-color: var(--accent); color: var(--accent); }
 /* carts: what's ordered */
-.buildpick { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; max-width: 26rem; }
+.buildpick { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; max-width: 34rem; }
 .buildpick select { max-width: 16rem; font-weight: 600; }
 .buildpick select.on { border-color: var(--accent); color: var(--accent); }
 .buildpick .sub { flex-basis: 100%; font-size: 12px; }
-#views button { padding: 2px 10px; } #views button.on { border-color: var(--accent); color: var(--accent); background: var(--hl); }
-#views button:first-child { border-radius: 6px 0 0 6px; } #views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+#views { display: inline-flex; } #views button { padding: 2px 8px; position: relative; } #views button.on { border-color: var(--accent); color: var(--accent); background: var(--hl); }
+#views button { border-radius: 0; } #views button + button { margin-left: -1px; }
+#views button:first-child { border-radius: 6px 0 0 6px; } #views button:last-child { border-radius: 0 6px 6px 0; }
 #asmbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 16px; border-bottom: 1px solid var(--line);
   background: var(--panel); }
 #asmbar[hidden] { display: none; }
+/* Check view: the board's checks, a section each, one compact row per check */
+#checks { padding: 4px 4px 20px; max-width: 980px; }
+#checks .msg { position: static; display: block; text-align: left; padding: 14px 8px 4px; }
+.cksec { margin-top: 12px; }
+.ckhead { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.ckhead .material-icons { font-size: 18px; color: var(--primary); align-self: center; }
+.ckhead b { font-weight: 500; } .ckhead .ckcount { color: var(--muted); font-size: 12px; }
+.ckhead .ckcount.bad { color: var(--bad); }
+.ckhead .hint { color: var(--faint); font-size: 12px; margin-left: auto; text-align: right; }
+.ck { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 5px 8px;
+  border-bottom: 1px solid rgba(41,48,58,.55); border-left: 2px solid transparent; cursor: pointer; }
+.ck:hover { background: var(--hover); } .ck.on { background: var(--hl); border-left-color: var(--accent); }
+.ck .ckst { color: var(--faint); } .ck .ckst .material-icons { font-size: 18px; }
+.ck.ok .ckst { color: var(--ok); } .ck.problem .ckst { color: var(--bad); }
+.ck.problem { border-left-color: var(--bad); }
+.ck .ckt { min-width: 0; } .ck .ckt b { font-weight: 500; } .ck .ckt .what { color: var(--muted); font-size: 12.5px; }
+.ck .ckt .probe { color: var(--faint); font-size: 12px; } .ck .ckt .probe em { font-style: normal; color: var(--accent); }
+.ck .ckt .probe em.minus { color: #9ecbff; }
+.ck .note { font-size: 12px; color: var(--muted); } .ck.problem .note { color: #ff9a94; }
+.ck .cka { display: flex; align-items: center; gap: 4px; }
+.ck .cka input { width: 6.5rem; padding: 2px 8px; font-size: 13px; }
+.ck .cka button { padding: 1px 5px; color: var(--faint); border: 1px solid transparent; }
+.ck .cka button .material-icons { font-size: 18px; }
+.ck .cka button.on[data-ckset="ok"] { color: var(--ok); border-color: rgba(33,186,69,.5); }
+.ck .cka button.on[data-ckset="problem"] { color: var(--bad); border-color: rgba(248,81,73,.5); }
+.ck .cka button:hover { color: var(--text); }
+#checks .gone { color: var(--faint); font-size: 12px; padding: 10px 8px; }
+#svg .ckm { fill: none; stroke: var(--accent); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+#svg .ckm.minus { stroke: #9ecbff; }
+#svg text.ckl { fill: var(--accent); font-weight: 700; paint-order: stroke; stroke: #000; stroke-linejoin: round; }
+#svg text.ckl.minus { fill: #9ecbff; }
 td.placed .ref { display: inline-block; margin: 1px 2px; padding: 0 6px; font-size: 11.5px; border-radius: 999px; cursor: pointer;
   border: 1px solid var(--line); color: var(--muted); user-select: none; }
 td.placed .ref.on { border-color: var(--ok); color: #fff; background: var(--ok); }
@@ -383,7 +415,7 @@ dialog a { color: var(--link); }
   <div class="buildpick">
     <select id="build" aria-label="Build" title="A build: a batch of boards you're making (its board count, what's bought and what's placed). Design only: just the schematic's parts"></select>
     <button id="buildmore" class="icon" title="Rename or delete this build" hidden><i class="material-icons">more_vert</i></button>
-    <span id="views" hidden><button data-view-mode="buy" title="What to buy for this build: in stock, ordered, to buy"><i class="material-icons">shopping_cart</i>Buy</button><button data-view-mode="assemble" title="Boards #1, #2...: tick parts off as you place them"><i class="material-icons">handyman</i>Assemble</button></span>
+    <span id="views" hidden><button data-view-mode="buy" title="What to buy for this build: in stock, ordered, to buy"><i class="material-icons">shopping_cart</i>Buy</button><button data-view-mode="assemble" title="Boards #1, #2...: tick parts off as you place them"><i class="material-icons">handyman</i>Assemble</button><button id="viewcheck" data-view-mode="check" title="Board by board, once it's built: look it over, check for shorts, measure the rails"><i class="material-icons">fact_check</i>Check</button></span>
     <div class="sub" id="buildinfo"></div>
   </div>
   <div class="stats" id="stats"></div>
@@ -444,10 +476,11 @@ dialog a { color: var(--link); }
   <select id="boardstatus" aria-label="Board status" title="A board is done by itself when every part is placed"><option value="in progress">in progress</option><option value="done">done</option></select>
   <button id="boardnotes" title="Notes about this board (a fix, a bodge, where it went)">Notes</button>
   <button id="boarddel" title="Forget this board (its placed parts aren't put back: they're on the board)">Delete</button>
-  <span class="sub">Tick parts off as you place them: each takes one from your inventory; unticking puts it back.</span>
+  <span class="sub" id="asmhint">Tick parts off as you place them: each takes one from your inventory; unticking puts it back.</span>
 </div>
 <div id="split">
 <main id="list">
+<div id="checks" hidden></div>
 <table id="bom">
   <colgroup id="colgroup"></colgroup>
   <thead><tr id="head"></tr></thead>
@@ -609,6 +642,7 @@ const GO = {
   inventory: async () => { await refreshStock(); invDialog(); },
   lookup: () => { $("lookstate").scrollIntoView({ block: "nearest" }); $("lookstate").animate([{ background: "rgba(248,81,73,.35)" }, { background: "transparent" }], 1500); },
   assemble: () => setView("assemble"),
+  check: () => setView("check"),
   lcsc: () => lcscHelp(),
   build: () => $("build").focus(),
   columns: () => $("colsbtn").click(),
@@ -1092,6 +1126,9 @@ function shownLines() {
 }
 
 function render() {
+  const chk = !!BUILD && VIEW === "check";
+  $("bom").hidden = chk; $("foot").hidden = chk; $("checks").hidden = !chk;
+  if (chk) renderChecks();
   const cols = columns(), shownCols = visibleCols();
   applyWidths(shownCols);
   $("head").innerHTML = shownCols.map((c) => c.th.replace(/<\/th>$/,
@@ -2023,23 +2060,35 @@ const partsOnBoard = () => DATA.lines.filter((l) => !l.dnp).reduce((n, l) => n +
 async function loadBoards() {
   if (!BUILD) { BOARDS = []; BOARD = null; VIEW = "buy"; assembleBar(); return; }
   try { BOARDS = (await (await fetch(`/bom/${KEY}/boards?build=${encodeURIComponent(BUILD.id)}`)).json()).boards || []; } catch { BOARDS = []; }
-  VIEW = lsGet(viewKey()) === "assemble" ? "assemble" : "buy";
+  VIEW = ["assemble", "check"].includes(lsGet(viewKey())) ? lsGet(viewKey()) : "buy";
   BOARD = BOARDS.find((b) => String(b.board) === lsGet(boardKey())) || null;
-  if (VIEW === "assemble" && BOARD) marking = true;  // its parts coloured on the board, as you left it
+  if (VIEW !== "buy" && BOARD) marking = true;  // its parts coloured on the board, as you left it
+  if (VIEW === "check") loadChecks();
   assembleBar();
 }
 function assembleBar() {
   $("views").hidden = !BUILD;
   document.querySelectorAll("[data-view-mode]").forEach((b) => b.classList.toggle("on", b.dataset.viewMode === VIEW));
-  const on = !!BUILD && VIEW === "assemble";
+  checkAttn();
+  const on = !!BUILD && VIEW !== "buy", chk = VIEW === "check";
   $("asmbar").hidden = !on;
   if (!on) return;
   const all = partsOnBoard(), next = Array.from({ length: BUILD.boards }, (_, i) => i + 1).find((n) => !BOARDS.some((b) => b.board === n));
+  const label = (b) => chk ? `${checkCount(b).done}/${checkCount().total} checked${checkCount(b).bad ? ` · ${checkCount(b).bad} problem${checkCount(b).bad === 1 ? "" : "s"}` : ""}`
+    : b.status === "done" ? "done" : `${b.placed.length}/${all}`;
   $("boardsel").innerHTML = (BOARD ? "" : `<option value="">Pick a board&hellip;</option>`) +
-    BOARDS.map((b) => `<option value="${b.board}">#${b.board} &middot; ${b.status === "done" ? "done" : `${b.placed.length}/${all}`}</option>`).join("") +
+    BOARDS.map((b) => `<option value="${b.board}">#${b.board} &middot; ${label(b)}</option>`).join("") +
     (next ? `<option value="+">Start board #${next}</option>` : "");
   $("boardsel").value = BOARD ? String(BOARD.board) : "";
   for (const id of ["boardstatus", "boardnotes", "boarddel"]) $(id).hidden = !BOARD;
+  $("boardstatus").hidden = !BOARD || chk;
+  $("asmhint").textContent = chk ? "Click a check to see it on the board; type what your meter reads, or mark it OK or a problem."
+    : "Tick parts off as you place them: each takes one from your inventory; unticking puts it back.";
+  if (chk) {
+    const c = checkCount(BOARD);
+    $("boardprog").innerHTML = BOARD ? `${c.done} of ${c.total} checks done` + (c.bad ? ` &middot; <b style="color:var(--bad)">${c.bad} problem${c.bad === 1 ? "" : "s"}</b>` : "")
+      : `${BOARDS.length} of ${BUILD.boards} boards started`;
+  } else
   $("boardprog").textContent = BOARD ? `${BOARD.placed.length} of ${all} parts placed` + (BOARD.started ? ` · started ${BOARD.started}` : "") +
     (BOARD.finished ? ` · done ${BOARD.finished}` : "") : `${BOARDS.length} of ${BUILD.boards} boards started, ${BOARDS.filter((b) => b.status === "done").length} done`;
   if (BOARD) $("boardstatus").value = BOARD.status;
@@ -2052,8 +2101,10 @@ async function boardAction(body) {
   return r;
 }
 function setView(v) {
+  if (!BUILD) return;
   VIEW = v; lsPut(viewKey(), v);
-  if (v === "assemble" && BOARD) marking = true;
+  if (v !== "buy" && BOARD) marking = true;
+  if (v === "check") loadChecks(); else showCheck(null);
   assembleBar(); render(); markBoards();
 }
 document.querySelectorAll("[data-view-mode]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.viewMode)));
@@ -2107,6 +2158,125 @@ function placedMarks() {
   const out = {};
   for (const l of DATA.lines) if (!l.dnp) for (const r of l.refs) out[r] = BOARD.placed.includes(r) ? "ok" : "short";
   return out;
+}
+
+// ----------------------------------------------------------------- checks
+// Check view: the generic checks kigit makes from the design (checks.py:
+// look over polarised and fine-pitch parts, rails to ground power off,
+// rails powered), recorded per board (its file's "checks"). A check row
+// shows it on the board: the part found and its pad marked, or where to put
+// the probes (+ and −). A problem goes to the bell (the server adds it) and
+// gives the Check button a red "!".
+let CHECKS = { ready: false, sections: [] }, ckOn = null, ckWait = null;
+const allChecks = () => CHECKS.sections.flatMap((s) => s.checks);
+const resultOf = (b, id) => (b && b.checks && b.checks[id]) || null;
+function checkCount(b) {
+  const ids = new Set(allChecks().map((c) => c.id)), r = Object.entries((b && b.checks) || {}).filter(([id]) => ids.has(id));
+  return { total: ids.size, done: r.length, bad: r.filter(([, v]) => v.status === "problem").length };
+}
+async function loadChecks() {
+  clearTimeout(ckWait);
+  try { CHECKS = await (await fetch(`/bom/${KEY}/checks`)).json(); }
+  catch (e) { CHECKS = { ready: false, sections: [], error: e.message }; }
+  if (!CHECKS.ready && !CHECKS.error && VIEW === "check") ckWait = setTimeout(loadChecks, 2000);  // the board's data is still being made
+  assembleBar(); if (VIEW === "check") { render(); markBoards(); }
+}
+// The "!" on Check: every problem on the build's boards, for as long as it stands.
+function checkAttn() {
+  const bad = BOARDS.flatMap((b) => Object.entries(b.checks || {}).filter(([, v]) => v.status === "problem")
+    .map(([id, v]) => `board #${b.board}: ${(allChecks().find((c) => c.id === id) || { title: id }).title}${v.note ? ` (${v.note})` : ""}`));
+  attn("viewcheck", bad.length || 0, `${bad.length} check(s) failed:\n` + bad.slice(0, 8).join("\n") + (bad.length > 8 ? "\n..." : ""));
+}
+// The looked-over parts on the PCB and 3D views: green OK, red a problem.
+function checkMarks() {
+  const out = {};
+  for (const c of allChecks()) if (c.kind === "look") {
+    const r = resultOf(BOARD, c.id); if (r) out[c.ref] = r.status === "ok" ? "ok" : "short";
+  }
+  return out;
+}
+const probeText = (c) => !c.probes || !c.probes.length ? "" : `<div class="probe">Probe ` + c.probes.map((p, k) =>
+  `<em class="${k ? "minus" : ""}">${k ? "−" : "+"} ${esc(p.ref)}${p.pin ? "." + esc(p.pin) : ""}</em> (${esc(p.why)})`).join(" and ") + `</div>`;
+function checkRow(c) {
+  const r = resultOf(BOARD, c.id), st = r ? r.status : "", measured = c.kind !== "look";
+  const icon = st === "ok" ? "check_circle" : st === "problem" ? "error" : "radio_button_unchecked";
+  const unit = c.kind === "short" ? "Ω" : "V";
+  return `<div class="ck${st ? " " + st : ""}${ckOn === c.id ? " on" : ""}" data-ck="${esc(c.id)}">` +
+    `<span class="ckst"><i class="material-icons">${icon}</i></span>` +
+    `<div class="ckt"><b>${esc(c.title)}</b> <span class="what">${esc(c.what)}</span>${probeText(c)}` +
+    (r && (r.note || r.value) ? `<div class="note">${esc(r.note || r.value)}${r.time ? ` &middot; ${esc(r.time)}` : ""}</div>` : "") + `</div>` +
+    `<div class="cka">` + (measured ? `<input data-ckval placeholder="${unit}" value="${esc(r ? r.value : "")}"${BOARD ? "" : " disabled"} ` +
+      `title="What your meter reads (${c.kind === "short" ? "10k, 4.7 kΩ, OL for open" : "3.29, 3290 mV"}); Enter goes to the next check">` : "") +
+    `<button data-ckset="ok" class="${st === "ok" ? "on" : ""}"${BOARD ? "" : " disabled"} title="OK (click again to undo)"><i class="material-icons">check</i></button>` +
+    `<button data-ckset="problem" class="${st === "problem" ? "on" : ""}"${BOARD ? "" : " disabled"} title="A problem (click again to undo)"><i class="material-icons">close</i></button>` +
+    `</div></div>`;
+}
+function renderChecks() {
+  const box = $("checks");
+  if (CHECKS.error) { box.innerHTML = `<div class="msg err">Couldn't make the checks: ${esc(CHECKS.error)}</div>`; return; }
+  if (!CHECKS.ready) { box.innerHTML = `<div class="msg faint">Reading the board to make its checks&hellip;</div>`; return; }
+  if (!CHECKS.sections.length) { box.innerHTML = `<div class="msg faint">Nothing kigit can check on this design by itself: no polarised or fine-pitch parts, and no power rails it recognises.</div>`; return; }
+  const ids = new Set(allChecks().map((c) => c.id)), gone = Object.keys((BOARD && BOARD.checks) || {}).filter((id) => !ids.has(id));
+  box.innerHTML = (BOARD ? "" : `<div class="msg faint">Pick a board above (or start one) to record its checks. You can look through them already.</div>`) +
+    CHECKS.sections.map((s) => {
+      const done = s.checks.filter((c) => resultOf(BOARD, c.id)).length, bad = s.checks.filter((c) => resultOf(BOARD, c.id)?.status === "problem").length;
+      return `<section class="cksec"><div class="ckhead"><i class="material-icons">${s.icon}</i><b>${esc(s.title)}</b>` +
+        `<span class="ckcount${bad ? " bad" : ""}">${done}/${s.checks.length}${bad ? ` &middot; ${bad} problem${bad === 1 ? "" : "s"}` : ""}</span>` +
+        `<span class="hint">${esc(s.hint)}</span></div>` + s.checks.map(checkRow).join("") + `</section>`;
+    }).join("") +
+    (gone.length ? `<div class="gone">${gone.length} result${gone.length === 1 ? "" : "s"} on this board for checks no longer in the design (${esc(gone.join(", "))}).</div>` : "");
+}
+// A check on the board: its part found with the pad marked, or the probe points.
+function showCheck(id) {
+  ckOn = id;
+  document.querySelectorAll("#checks .ck").forEach((el) => el.classList.toggle("on", el.dataset.ck === id));
+  const c = id && allChecks().find((x) => x.id === id);
+  if (!c) { board2d.points(null); rest(); return; }
+  if (c.kind === "look") {
+    if (located !== c.ref) locate(c.ref);
+    board2d.points(c.pad ? [{ ref: c.ref, pin: c.pad }] : null, false);
+  } else {
+    if (located) locate(located);
+    light(c.probes.map((p) => p.ref));
+    board2d.points(c.probes.map((p, k) => ({ ref: p.ref, pin: p.pin, x: p.x, y: p.y, label: k ? "−" : "+", minus: !!k })), true);
+    if (c.probes[0]) window.bom3d?.focus(c.probes[0].ref, board2d.box(c.probes[0].ref));
+  }
+}
+async function saveCheck(id, body) {
+  try { await boardAction({ action: "check", n: BOARD.board, id, ...body }); }
+  catch (e) { problem("Not saved: " + e.message, "check"); return false; }
+  assembleBar(); render(); markBoards();
+  return true;
+}
+$("checks").addEventListener("click", (e) => {
+  const row = e.target.closest(".ck[data-ck]"); if (!row) return;
+  const set = e.target.closest("[data-ckset]");
+  if (set && BOARD) {
+    const r = resultOf(BOARD, row.dataset.ck), again = r && r.status === set.dataset.ckset;
+    saveCheck(row.dataset.ck, { status: again ? "" : set.dataset.ckset, value: again ? "" : (r ? r.value : "") });
+  }
+  if (!e.target.closest("input") && ckOn !== row.dataset.ck) showCheck(row.dataset.ck);
+});
+$("checks").addEventListener("focusin", (e) => {
+  const row = e.target.closest(".ck[data-ck]"); if (row && e.target.matches("[data-ckval]") && ckOn !== row.dataset.ck) showCheck(row.dataset.ck);
+});
+$("checks").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter" || !e.target.matches("[data-ckval]")) return;
+  e.preventDefault();
+  const id = e.target.closest(".ck").dataset.ck, inputs = [...document.querySelectorAll("#checks [data-ckval]")];
+  const next = inputs[inputs.indexOf(e.target) + 1]?.closest(".ck")?.dataset.ck;
+  if (await valueChanged(id, e.target.value) && next) {
+    showCheck(next);
+    document.querySelector(`#checks .ck[data-ck="${CSS.escape(next)}"] [data-ckval]`)?.focus();
+  }
+});
+$("checks").addEventListener("change", (e) => {
+  if (e.target.matches("[data-ckval]")) valueChanged(e.target.closest(".ck").dataset.ck, e.target.value);
+});
+async function valueChanged(id, v) {
+  const r = resultOf(BOARD, id);
+  if (!BOARD || (r ? r.value : "") === v.trim()) return true;  // Enter after a change already saved
+  return saveCheck(id, { value: v, status: v.trim() ? (r ? r.status : "") : "" });
 }
 
 // ------------------------------------------------------------------ carts
@@ -2193,18 +2363,21 @@ async function refreshCart() {
 }
 let marking = false;
 function markBoards() {
-  const asm = !!BUILD && VIEW === "assemble" && !!BOARD, can = asm || (hasCarts() && VIEW !== "assemble");
+  const asm = !!BUILD && VIEW === "assemble" && !!BOARD, chk = !!BUILD && VIEW === "check" && !!BOARD;
+  const can = asm || chk || (hasCarts() && VIEW === "buy");
   document.querySelectorAll("[data-ordered]").forEach((b) => {
     b.classList.toggle("on", marking); b.hidden = !can;
-    b.innerHTML = `<i class="material-icons">${asm ? "handyman" : "shopping_cart"}</i>${asm ? "Placed" : "Ordered"}`;
-    b.title = asm ? `Colour board #${BOARD.board}'s parts: green placed, red still to place` : "Colour each part by whether the build's carts cover it: green ordered, red not";
+    b.innerHTML = chk ? `<i class="material-icons">fact_check</i>Checked`
+      : `<i class="material-icons">${asm ? "handyman" : "shopping_cart"}</i>${asm ? "Placed" : "Ordered"}`;
+    b.title = chk ? `Colour board #${BOARD.board}'s looked-over parts: green OK, red a problem (the rest not checked yet)`
+      : asm ? `Colour board #${BOARD.board}'s parts: green placed, red still to place` : "Colour each part by whether the build's carts cover it: green ordered, red not";
   });
-  const marks = marking && can ? (asm ? placedMarks() : orderedMarks()) : null;
+  const marks = marking && can ? (chk ? checkMarks() : asm ? placedMarks() : orderedMarks()) : null;
   board2d.mark(marks); window.bom3d?.mark(marks);
   if (marks) {  // what's done and what's left, on the button itself
     const v = Object.values(marks), ok = v.filter((m) => m === "ok").length, left = v.length - ok;
     document.querySelectorAll("[data-ordered]").forEach((b) => b.insertAdjacentHTML("beforeend",
-      ` <span class="mk ok">${ok}</span><span class="mk short">${left} ${asm ? "left" : "short"}</span>`));
+      ` <span class="mk ok">${ok}</span>` + (chk && !left ? "" : `<span class="mk short">${left} ${chk ? "problem" + (left === 1 ? "" : "s") : asm ? "left" : "short"}</span>`)));
   }
 }
 document.querySelectorAll("[data-ordered]").forEach((b) => b.addEventListener("click", () => { marking = !marking; markBoards(); }));
@@ -2659,10 +2832,10 @@ panes();
 const board2d = (() => {
   const svg = $("svg"), NS = "http://www.w3.org/2000/svg";
   const INNER = ["#d9a03f", "#5cb86e", "#b673e0", "#48c2c6", "#e07ab8", "#9eab4c", "#7f8fe8", "#e0865a"];
-  let padsOf = new Map(), boxOf = new Map(), vb = null, full = null, lastLit = [];
+  let padsOf = new Map(), boxOf = new Map(), padAt = new Map(), vb = null, full = null, lastLit = [];
   const sides = { front: true, back: true };
   function padSvg(p) {
-    const at = `class="pad" data-ref="${esc(p.ref || "")}"`;
+    const at = `class="pad" data-ref="${esc(p.ref || "")}" data-pin="${esc(p.pin || "")}"`;
     if (p.shape === "circle") return `<circle ${at} cx="${p.x}" cy="${p.y}" r="${p.sw / 2}"/>`;
     const m = Math.min(p.sw, p.sh), r = p.shape === "oval" ? m / 2 : p.shape === "roundrect" ? (p.rr || 0.25) * m : 0;
     return `<rect ${at} transform="translate(${p.x} ${p.y}) rotate(${-(p.a || 0)})" x="${-p.sw / 2}" y="${-p.sh / 2}" ` +
@@ -2682,6 +2855,7 @@ const board2d = (() => {
         per[l].pads += padSvg(it);
         if (it.dr > 0) holes += `<circle class="hole" cx="${it.x}" cy="${it.y}" r="${it.dr / 2}"/>`;
         if (it.ref) {
+          padAt.set(`${it.ref}\u0000${it.pin}`, { x: it.x, y: it.y, s: Math.max(it.sw, it.sh) });
           const r = Math.max(it.sw, it.sh) / 2, b = boxOf.get(it.ref) || [Infinity, Infinity, -Infinity, -Infinity];
           boxOf.set(it.ref, [Math.min(b[0], it.x - r), Math.min(b[1], it.y - r), Math.max(b[2], it.x + r), Math.max(b[3], it.y + r)]);
         }
@@ -2698,7 +2872,7 @@ const board2d = (() => {
       return `<g class="layer" data-side="${side}" style="fill:${color[l]};stroke:${color[l]}">` +
         `<g>${per[l].zones}</g><g style="fill:none">${per[l].tracks}</g><g style="stroke:none">${per[l].pads}</g></g>`;
     }).join("") + `<g>${vias}</g><g>${holes}</g>` + (B.outline || []).map((d) => `<path class="outline" d="${d}"/>`).join("") +
-      `</g><g id="boxes"></g>`;
+      `</g><g id="boxes"></g><g id="ckmarks"></g>`;
     svg.querySelectorAll(".pad").forEach((el) => {
       const r = el.dataset.ref; if (!r) return;
       if (!padsOf.has(r)) padsOf.set(r, []); padsOf.get(r).push(el);
@@ -2780,9 +2954,23 @@ const board2d = (() => {
     svg.querySelectorAll(".pad.mok, .pad.mshort").forEach((el) => el.classList.remove("mok", "mshort"));
     for (const [r, st] of Object.entries(marks || {})) (padsOf.get(r) || []).forEach((el) => el.classList.add(st === "ok" ? "mok" : "mshort"));
   }
-  return { light, mark, zoomTo, focus, fit, refs: () => [...padsOf.keys()], box: (r) => boxOf.get(r), view: () => vb && { ...vb } };
+  // Pads marked for a check: [{ref, pin, label?, minus?}] (a ring, and a label
+  // for probes), zoomed to fit them when asked; null clears.
+  function points(list, zoom) {
+    const g = svg.getElementById("ckmarks"); if (!g) return;
+    const ps = (list || []).map((p) => ({ ...p, at: padAt.get(`${p.ref}\u0000${p.pin}`) })).filter((p) => p.at);
+    if (zoom && ps.length && vb && full) {
+      const xs = ps.map((p) => p.at.x), ys = ps.map((p) => p.at.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const w = Math.min(Math.max(Math.max(x1 - x0, (y1 - y0) * (vb.w / vb.h)) * 1.4 + 8, full.w / 8), full.w), h = w * (vb.h / vb.w);
+      setVb({ x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - h / 2, w, h });
+    }
+    const fs = vb ? Math.max(vb.w, vb.h) / 12 : 2;  // the view box may be taller than the pane
+    g.innerHTML = ps.map((p) => `<circle class="ckm${p.minus ? " minus" : ""}" cx="${p.at.x}" cy="${p.at.y}" r="${p.at.s * 0.7 + 0.35}"/>` +
+      (p.label ? `<text class="ckl${p.minus ? " minus" : ""}" x="${p.at.x + p.at.s * 0.7 + 0.6}" y="${p.at.y - p.at.s * 0.5}" font-size="${fs}" stroke-width="${fs / 6}">${esc(p.label)}</text>` : "")).join("");
+  }
+  return { light, mark, zoomTo, focus, fit, points, refs: () => [...padsOf.keys()], box: (r) => boxOf.get(r), view: () => vb && { ...vb } };
 })();
-window.kigitBom = { located: () => located, boards: () => BOARDS, board: () => BOARD, view: () => VIEW, stock: () => STOCK, build: () => BUILD, builds: () => BUILDS, cart: () => CART, orderedMarks, csv, csvLcsc, csvMouser, ruleLines, setExportRule: (r) => (exportRule = r), drafts: () => drafts, pending, light, board2d, lit: () => lit, look: () => LOOK,
+window.kigitBom = { located: () => located, checks: () => CHECKS, showCheck, boards: () => BOARDS, board: () => BOARD, view: () => VIEW, stock: () => STOCK, build: () => BUILD, builds: () => BUILDS, cart: () => CART, orderedMarks, csv, csvLcsc, csvMouser, ruleLines, setExportRule: (r) => (exportRule = r), drafts: () => drafts, pending, light, board2d, lit: () => lit, look: () => LOOK,
   columns: () => visibleCols().map((c) => c.id) };  // for scripted checks
 // ----------------------------------------------- notifications and the log
 // kigit's notification centre (notices.py: /notices.json), as the main GUI's

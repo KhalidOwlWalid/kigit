@@ -442,7 +442,7 @@ def test_a_selection_is_ticked_and_placed_together() -> None:
     assert "function actOn(i, refs)" in page
     assert "refs: actOn(+box.dataset.i, l.refs)" in page
     assert "place(actOn(i, [chip.dataset.place])" in page and "place(actOn(i, all.dataset.placeall" in page
-    assert '<span class="mk short">${left} ${asm ? "left" : "short"}</span>' in page
+    assert '<span class="mk short">${left} ${chk ? "problem" + (left === 1 ? "" : "s") : asm ? "left" : "short"}</span>' in page
 
 
 def test_problems_are_never_hidden() -> None:
@@ -645,3 +645,17 @@ def test_a_single_part_can_be_found_on_the_board() -> None:
     # A part clicked on one board turns the other to it.
     assert 'window.bomPick(drag.ref, e, "2d")' in page and 'window.bomPick(at(e.clientX, e.clientY), e, "3d")' in page
     assert 'if (from === "2d") window.bom3d?.focus(ref, board2d.box(ref));' in page and 'if (from === "3d") board2d.focus(ref);' in page
+
+
+def test_check_view_shows_the_boards_checks() -> None:
+    """Check, after Buy and Assemble: the design's checks for the picked board
+    (GET /checks), a value or OK / problem posted per check, the check shown
+    on the board (pad ringed, probes + and −), and every failed check a red
+    "!" on Check (the server's notice pops it up and rings the bell)."""
+    page = _page()
+    assert 'data-view-mode="check"' in page and 'check: () => setView("check")' in page
+    assert "fetch(`/bom/${KEY}/checks`)" in page and 'action: "check"' in page
+    assert 'attn("viewcheck", bad.length || 0' in page
+    assert "function points(list, zoom)" in page and "board2d.points(" in page
+    assert "checkMarks()" in page  # Checked: looked-over parts green or red on both boards
+    assert '$("bom").hidden = chk' in page  # the checks take the parts list's place

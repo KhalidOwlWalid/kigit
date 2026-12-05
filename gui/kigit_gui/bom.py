@@ -1086,7 +1086,7 @@ async def _boards(key: str, build: str = "") -> Response:
 @app.post("/bom/{key}/boards")
 async def _edit_boards(key: str, request: Request) -> Response:
     """{build, action: start (n?) | place (n, refs, placed) | status (n, status) |
-    notes (n, notes) | delete (n)}. Answers {boards, board}."""
+    notes (n, notes) | delete (n) | check (n, id, status, value)}. Answers {boards, board}."""
     from . import builds, inventory
     job = _job(key)
     if job is None:
@@ -1116,15 +1116,74 @@ async def _edit_boards(key: str, request: Request) -> Response:
         if action == "delete":
             builds.delete_board(job.board, build, int(n))
             return None
+        if action == "check":
+            return record_check(job, build, int(n), str(body.get("id", "")), body.get("status"),
+                                str(body.get("value", "")))
         raise builds.BuildError(f"unknown action {action}")
 
     try:
         b = await asyncio.to_thread(run)
     except (NoBuild, builds.BuildError, inventory.InventoryError) as e:
-        return _err(str(e), 400, go="bom:assemble")
+        return _err(str(e), 400, go="bom:check" if action == "check" else "bom:assemble")
+    except CheckError as e:
+        return _err(str(e), 400, go="bom:check")
     except (TypeError, ValueError) as e:
         return _err(f"not a board number: {e}", 400, go="bom:assemble")
     return JSONResponse({"board": b, "boards": builds.boards(job.board, build)})
+
+
+class CheckError(Exception):
+    """A check result that can't be recorded (unknown check, a value that
+    isn't a number)."""
+
+
+def record_check(job: "Job", build: str, n: int, check_id: str, status, value: str) -> dict:
+    """A check's result on board #n (checks.py): a value decides it when the
+    check expects one. A problem goes to the bell (and so pops up)."""
+    from . import builds, checks, notices
+    from .app import CACHE
+
+    if not job.board_json or not (CACHE / job.board_json).is_file():
+        raise CheckError("the board's data isn't ready yet")
+    check = checks.find(checks.plan_file(CACHE / job.board_json), check_id)
+    if check is None:
+        raise CheckError(f"no check {check_id} on this design")
+    try:
+        st, note = checks.judge(check, status, value)
+    except ValueError as e:
+        raise CheckError(str(e)) from e
+    b = builds.get_board(job.board, build, n)
+    before = b["checks"].get(check_id, {}).get("status", "")
+    if st:
+        b["checks"][check_id] = {"status": st, "value": value.strip(), "note": note,
+                                 "time": time.strftime("%Y-%m-%d %H:%M")}
+    else:
+        b["checks"].pop(check_id, None)
+    b = builds.save_board(job.board, build, b)
+    logs.log.info("bom: build %s board #%d check %s: %s %s", build, n, check_id, st or "cleared", note)
+    if st == "problem" and before != "problem":
+        notices.add("warning", f"BOM: board #{n}: {check['title']} failed",
+                    note or check.get("what", ""), go="bom:check")
+    return b
+
+
+@app.get("/bom/{key}/checks")
+async def _checks(key: str) -> Response:
+    """The generic checks for this design (checks.plan); {ready: false}
+    while the board's data is being made."""
+    from . import checks
+    from .app import CACHE
+
+    job = _job(key)
+    if job is None:
+        return _err("gone", 404)
+    if not job.board_json or not (CACHE / job.board_json).is_file():
+        return JSONResponse({"ready": False, "sections": []})
+    try:
+        pl = await asyncio.to_thread(checks.plan_file, CACHE / job.board_json)
+    except (OSError, ValueError) as e:
+        return _err(f"can't make the checks: {e}", 500, go="bom:check")
+    return JSONResponse({"ready": True, **pl})
 
 
 @app.post("/bom/{key}/clientlog")

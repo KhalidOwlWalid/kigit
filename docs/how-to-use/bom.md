@@ -146,7 +146,7 @@ A **build** is a batch of boards you're making from the design: *Proto run, 3 bo
 - Each build is a folder next to the board, `kigit-builds/<name>/build.json`, in git with the project. **⋯** renames it (the folder follows) or deletes it (git still has it if you committed it).
 - The build you picked is remembered for that board in your browser: it's still there when you reload or open the BOM again, until you pick another.
 - What's bought belongs to a build: its **trackers** and **carts** are kept in its `build.json`, so each batch starts fresh. With **Design only** there are none (+ Tracker and Import cart ask you to pick a build).
-- **Buy** / **Assemble** (beside the build) switch between what to buy for it and its boards; the view, and the board you're on, are remembered.
+- **Buy** / **Assemble** / **Check** (beside the build) switch between what to buy for it, placing its parts board by board, and checking each board once it's built; the view, and the board you're on, are remembered.
 
 ### Assembling boards
 
@@ -157,6 +157,26 @@ A **build** is a batch of boards you're making from the design: *Proto run, 3 bo
 - **Placed** on the PCB and 3D panes colours that board's parts: green placed, red still to place.
 - A board is **done** by itself when every part (not DNP) is placed, with the time; you can also set it. **Notes** keeps a line about the board (a bodge, who has it). **Delete** forgets it (its parts aren't put back: they're on the board).
 - In **Buy**, what's placed no longer counts as needed, and the header counts the boards still to build.
+
+### Checking boards
+
+**Check** is for once a board is built: the same **Board** list, and in place of the parts list, the checks kigit makes from the design, in the order you'd do them at the bench:
+
+| Section | What | kigit gives you |
+|---|---|---|
+| **Look over the board** | parts that are easy to get wrong: diodes and LEDs (by their cathode pin), polarised capacitors, ICs (pin 1), and fine-pitch parts (0.65 mm or less: bridges) | the part found on both boards, the pad to look at ringed |
+| **Shorts, power off** | each power rail to ground, with your meter on Ω: under 10 Ω is a short | where to put the probes: **+** on the rail, **−** on ground, test points first, else the easiest pads (through-hole, big, top side; never a fine-pitch part's pins), the two close together |
+| **Rails, powered** | each rail's voltage | what its name says (`+3V3`, `3.3V`, `+1V8`, `VCC_3V3`, `VBUS` = 5 V) ± 5 %; a rail whose name says no voltage (`VBAT`) is just written down |
+
+A **rail** is a net whose name looks like one (`+5V`, `3V3_SYS`, `VDD...`, `VCC...`, `VBUS`, `VBAT`...) and that either has a part's power pin on it or a name that's nothing but a rail (`+5V`, `VBUS`). So a signal named for its level (`SPI_CLK_3V3`) or a regulator's own pins (`5V_EN`, `5V_FB`) aren't checked as rails. A name with a regulator word in it (`3V3_VIN`, `3V3_SW`) gets no expected voltage: its value is just written down. Ground is the `GND...` / `VSS` net with the most pads.
+
+- Click a check to see it on the PCB and 3D panes. Type what your meter reads (`10k`, `4k7`, `OL` for open; `3.29`, `3290 mV`) and **Enter** goes to the next check: the value decides OK or a problem. Or click **✓** / **✗** (again to undo).
+- Results are kept per board, in its file (`kigit-builds/<build>/boards/<n>.json`, `checks`), so they're in git with the project. The **Board** list shows each board's count ("12/20 checked · 1 problem").
+- A failed check pops up, goes to the bell, and puts a red **!** on **Check** (hover it for which), as long as it stands.
+- **Checked** on the PCB and 3D panes colours the looked-over parts: green OK, red a problem.
+- The checks follow the design: a new diode or rail gets its check; a result for a check that's no longer in the design is listed under the checks.
+
+These are the generic checks only: your own (an idle current, "the LED blinks") will come later.
 
 ### Buying for a build
 

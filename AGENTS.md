@@ -97,7 +97,7 @@ Other folders:
   `buildtime.py` (3D build time estimates for the progress bar),
   `sessions.py` (recent projects for the landing page),
   `shortcuts.py` (every shortcut, for the header's list),
-  `board3d.py` (the 3D view page), `board3d_diff.py` (the 3D diff, beta),
+  `board3d.py` (the 3D view page), `checks.py` (checks after assembly), `board3d_diff.py` (the 3D diff, beta),
   `resize.py` (drag handles for the drawers), `panels.py` (hiding drawers
   to a rail), `md_editor.py` (the GitHub-style Markdown editor: Write /
   Preview, toolbar formatting done in page JS via `execCommand` so undo
@@ -811,6 +811,32 @@ at once. localStorage settings are per origin, so per port.
   `markBoards` uses `placedMarks()` in Assemble (button reads "Placed").
   Buy: `placedOf(l)` comes off "need"; the header counts boards still to
   build (boards - done).
+  Check (step 5, `checks.py`): `VIEW` "check" (`#viewcheck`, uses
+  `#asmbar`'s board picker; `#checks` replaces `#bom` and `#foot` in
+  render). `checks.plan(board data)` from the 2D view's file (pads with
+  net and pad number; schematic pin names): sections look (diodes by a
+  K/cathode pin name, `C_Polarized`/`CP*` or CP_Elec/Tantalum footprints
+  pad 1, U/IC pin 1 or A1; any part with pad pitch <= `FINE_PITCH`:
+  bridges), short (each rail to the ground with most pads; `probes` + and
+  − by `_probe_score`: test point, through-hole, size, top, connector;
+  never fine-pitch parts; − near +), volt (`expected_volts` from the name,
+  ± `TOLERANCE`; none when `_NOT_AT` words like VIN/SW/FB/EN are in
+  it). Rails (`is_rail(net, powered)`): a rail-like name and either a
+  power_in/power_out pin on the net (schematic pin types) or a name that's
+  only a rail (`_CLEAN_RAIL`), checked on owl, CM5 carrier, hackrf and
+  Jetson (signals like `SPI-0_CLK_3V3` and `5V_EN` were rails by name
+  alone). Ground by name (`is_ground`).
+  Check ids `look:<ref>`, `short:<net>`, `volt:<net>` (short name) so
+  results survive design changes. GET `/bom/{key}/checks` ({ready:
+  false} until the board data exists; the page polls), POST boards
+  {action: check, n, id, status, value} -> `record_check`: `judge` (a
+  value decides short/volt: `parse_ohms` (RKM, OL), `parse_volts`),
+  stored in the board file's `checks` {id: {status, value, note, time}};
+  a new problem is a warning notice (go "bom:check", so it pops up).
+  Page: `checkRow`, `showCheck` (look: `locate` + ring on the pad;
+  probes: `board2d.points(list, zoom)` rings + labels, 3D focus on +),
+  Enter moves to the next value, `checkAttn` (red "!" on Check per failed
+  check on any board), `checkMarks` (Checked button on both panes).
   Activity: `#activity` (before `#bell`): an SVG ring (`.arc` dashoffset
   = done/total, `.spin` animated while `working`, `.done` green, `.failed`
   red) and `#actmenu` (bar, `what`, time left from `elapsed`, Stop ->

@@ -199,7 +199,8 @@ def save_extra(board: str | Path, build_id: str, extra: dict) -> None:
 # Boards #1, #2... of a build, each made only when you start it:
 #   kigit-builds/<id>/boards/<n>.json  {"version": 1, "board": n, "started",
 #       "finished" (when done), "status": "in progress" | "done", "notes",
-#       "placed": [refs], "taken": {ref: part ids}}
+#       "placed": [refs], "taken": {ref: part ids},
+#       "checks": {check id: {status: ok | problem, value, note, time}}}
 # taken: what placing a part took out of your inventory (bom.py), so taking
 # it off puts back exactly that.
 BOARD_STATUS = ("in progress", "done")
@@ -215,8 +216,11 @@ def _clean_board(d: dict, n: int) -> dict:
     taken = {r: ids for r, ids in (d.get("taken") or {}).items()
              if isinstance(r, str) and isinstance(ids, dict) and r in placed} if isinstance(d.get("taken"), dict) else {}
     status = d.get("status") if d.get("status") in BOARD_STATUS else "in progress"
+    checks = {str(k): {f: str(v.get(f, ""))[:200] for f in ("status", "value", "note", "time")}
+              for k, v in (d.get("checks") or {}).items()
+              if isinstance(v, dict) and v.get("status") in ("ok", "problem")} if isinstance(d.get("checks"), dict) else {}
     return {"board": n, "started": str(d.get("started", "")), "finished": str(d.get("finished", "")),
-            "status": status, "notes": str(d.get("notes", ""))[:5000], "placed": placed, "taken": taken}
+            "status": status, "notes": str(d.get("notes", ""))[:5000], "placed": placed, "taken": taken, "checks": checks}
 
 
 def boards(board: str | Path, build_id: str) -> list[dict]:
