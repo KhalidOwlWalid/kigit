@@ -659,3 +659,22 @@ def test_check_view_shows_the_boards_checks() -> None:
     assert "function points(list, zoom)" in page and "board2d.points(" in page
     assert "checkMarks()" in page  # Checked: looked-over parts green or red on both boards
     assert '$("bom").hidden = chk' in page  # the checks take the parts list's place
+
+
+def test_layout_follows_the_steps_and_hides_nothing_needing_attention() -> None:
+    """The steps are tabs in the top bar (always shown); the toolbar follows
+    the step; rarely used tools are under ⋯; a "!" on a tool out of sight
+    shows on ⋯ or on Buy; rows have no chip for the normal state."""
+    page = _page()
+    assert '<nav id="views" aria-label="Steps">' in page and '$("views").hidden = false;' in page
+    assert "if (!(await newBuild())) return;" in page  # Assemble / Check without a build offer to make one
+    for tool in ("lookup", "cartbtn", "invbtn", "export"):
+        assert re.search(rf'<button id="{tool}" class="[^"]*buyonly', page), tool
+    assert "body.v-assemble .buyonly, body.v-check .buyonly, body.v-check .tableonly { display: none !important; }" in page
+    menu = page[page.index('<div id="moremenu"'):page.index('<div id="xmenu"')]
+    assert all(f'id="{b}"' in menu for b in ("addfield", "addtracker", "keybtn"))
+    assert 'id="dnp"' in page[page.index('<div id="xmenu"'):]  # DNP in the Export menu, where it applies
+    assert "function attn(id, mark, title, kind) { setAttn(id, mark, title, kind); syncAttn(); }" in page
+    assert 'proxy("morebtn", [...document.querySelectorAll("#moremenu > button")]);' in page
+    assert 'proxy("viewbuy", away ?' in page
+    assert 'if (own(l)) return "";' in page and "in schematic</span>" not in page
