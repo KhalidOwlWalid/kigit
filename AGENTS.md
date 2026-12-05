@@ -687,6 +687,19 @@ at once. localStorage settings are per origin, so per port.
   `#selinfo` from 2 lines; board clicks (2D pointerup < 4 px from
   pointerdown, 3D the same via `at()`) call `window.bomPick(ref, e)`
   (Shift acts as Ctrl). Esc (no dialog, not in a field) clears.
+  One part (`located`, `locate(ref)`): each reference in `td.refs` is a
+  `span.loc[data-loc]` (a capture-phase click, so the row isn't
+  selected); it's lit alone (`rest()` prefers it), `board2d.focus(ref)`
+  centres the 2D view on its box (8x its size, at least 1/10 of the
+  board) and pulses `rect.box.one`, `bom3d.focus(ref, box2d)` moves the
+  orbit target to it at the camera's angle (the 2D box when the part has
+  no 3D model; `refocus()` applies `kigitBom.located()` once the model
+  loads or its pane is first framed); click again or Esc (before the
+  selection) lets go; a part clicked on one board (`bomPick(ref, e,
+  "2d"|"3d")`) focuses the other on it; `bom3d.view()` gives the camera
+  target (for checks); no pads
+  on the PCB: a toast. Hovering a `[data-loc]` or `[data-place]` lights
+  that one part.
   `actOn(i, refs)`: a tracker tick or a place click on a selected line
   (with 2+ selected) applies to every selected non-DNP line's refs.
   `markBoards` appends done/left counts (`.mk`) to the `[data-ordered]`

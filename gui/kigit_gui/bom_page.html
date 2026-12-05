@@ -130,6 +130,11 @@ th { overflow: visible; text-align: left; font-weight: 600; color: var(--muted);
 td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 tbody tr { cursor: pointer; }
 tbody tr.hl td { background: var(--hl); }
+td.refs .loc { cursor: pointer; border-radius: 3px; padding: 0 1px; }
+td.refs .loc:hover { color: var(--accent); text-decoration: underline dotted; }
+td.refs .loc.on { color: #121212; background: var(--accent); }
+#svg rect.box.one.pulse { animation: locpulse 1.2s ease-out 2; }
+@keyframes locpulse { 0% { stroke-width: 2.5; opacity: 1; } 50% { stroke-width: 0.6; opacity: .4; } 100% { stroke-width: 2.5; opacity: 1; } }
 tbody tr.pin td:first-child { box-shadow: inset 3px 0 var(--accent); }
 tbody tr.pin td { background: rgba(232,184,77,.16); }
 #rows tr[data-i] { user-select: none; } #rows tr[data-i] textarea, #rows tr[data-i] input { user-select: text; }
@@ -650,7 +655,18 @@ function light(refs, one, scroll) {
   board2d.light(lit, one);
   window.bom3d?.light(lit);
 }
-const rest = () => light(sel.size ? selRefs() : null);
+// One part found on the board (a reference clicked): lit alone, the boards snapped to it.
+let located = null;
+const rest = () => located ? light([located], located) : light(sel.size ? selRefs() : null);
+function locate(ref) {
+  located = located === ref ? null : ref;
+  document.querySelectorAll("#rows [data-loc]").forEach((el) => el.classList.toggle("on", el.dataset.loc === located));
+  rest();
+  if (!located) return;
+  if (!board2d.box(located)) problem(`${located} isn't on the PCB (the board has no pads for it)`);
+  board2d.focus(located);
+  window.bom3d?.focus(located, board2d.box(located));
+}
 // "3 lines selected · 12 parts", with a way out.
 function selInfo() {
   const n = [...sel].filter((i) => DATA.lines[i]).length;
@@ -689,11 +705,14 @@ function actOn(i, refs) {
 }
 function clearSel() { sel = new Set(); anchor = null; rest(); }
 // A part clicked on the board (2D or 3D): its line, picked the same way (Shift acts as Ctrl).
-window.bomPick = (ref, e) => {
+window.bomPick = (ref, e, from) => {
   const i = ref ? lineOfRef.get(ref) : undefined;
   if (i === undefined) { if (!(e.ctrlKey || e.metaKey || e.shiftKey)) clearSel(); return; }
   select(i, { ctrlKey: e.ctrlKey || e.metaKey || e.shiftKey });
   document.querySelector(`#rows tr[data-i="${i}"]`)?.scrollIntoView({ block: "nearest" });
+  // The other board turns to the part clicked, so it's easy to find there too.
+  if (from === "2d") window.bom3d?.focus(ref, board2d.box(ref));
+  if (from === "3d") board2d.focus(ref);
 };
 function showTip(ref, x, y) {
   const tip = $("tip");
@@ -913,7 +932,8 @@ function tableCols() {
   return [
     { id: "qty", label: "Qty", th: `<th class="qty">Qty</th>`, td: (l) => `<td class="qty">${l.qty}</td>` },
     { id: "refs", label: "References", fixed: true, filter: "text", text: (l) => l.refs.join(" "), th: `<th>References</th>`,
-      td: (l, i) => `<td class="refs">${esc(l.refs.join(", "))}<div>${status(l)}</div>${notesButton(l, i)}</td>` },
+      td: (l, i) => `<td class="refs">${l.refs.map((r) => `<span class="loc${r === located ? " on" : ""}" data-loc="${esc(r)}" ` +
+        `title="Find ${esc(r)} on the board (click again or Esc to let go)">${esc(r)}</span>`).join(", ")}<div>${status(l)}</div>${notesButton(l, i)}</td>` },
     { id: "value", label: "Value", filter: "text", text: (l) => [l.value, l.package, l.description].join(" "), th: `<th>Value</th>`,
       td: (l) => `<td>${esc(l.value)}<div class="pkg">${esc(l.package)}</div>${l.description ? `<div class="desc">${esc(l.description)}</div>` : ""}</td>` },
     // Right after Value: in Assemble, this is what you work down.
@@ -1554,8 +1574,14 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") $("lmenu").classLis
 // Hover a line: its parts light up; click selects it (Ctrl/Cmd and Shift for more), and they stay lit.
 $("rows").addEventListener("mouseover", (e) => {
   const tr = e.target.closest("tr[data-i]"); if (!tr) return;
+  const one = e.target.closest("[data-loc], [data-place]");  // a single reference or part chip: just that part
+  if (one) { const r = one.dataset.loc || one.dataset.place; light([r], r); return; }
   light(DATA.lines[+tr.dataset.i].refs);
 });
+$("rows").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-loc]"); if (!el) return;
+  e.stopPropagation(); locate(el.dataset.loc);
+}, true);
 $("rows").addEventListener("mouseleave", rest);
 $("rows").addEventListener("click", (e) => {
   if (e.target.closest("a, input, textarea, button, select, tr.choices, [data-place]")) return;
@@ -1567,7 +1593,9 @@ $("rows").addEventListener("mousedown", (e) => {
   if ((e.shiftKey || e.ctrlKey || e.metaKey) && !e.target.closest("input, textarea, select")) e.preventDefault();
 });
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && sel.size && !document.querySelector("dialog[open]") && !e.target.closest?.("input, textarea")) clearSel();
+  if (e.key !== "Escape" || document.querySelector("dialog[open]") || e.target.closest?.("input, textarea")) return;
+  if (located) locate(located);  // Esc lets go of the found part first, then the selection
+  else if (sel.size) clearSel();
 });
 $("selclear").addEventListener("click", clearSel);
 async function post(path, body) {
@@ -2704,6 +2732,13 @@ const board2d = (() => {
     }
     const g = svg.getElementById("boxes"); if (g) g.innerHTML = boxes;
   }
+  function focus(ref) {  // a part found: centred, close up, its box pulsing
+    const b = boxOf.get(ref); if (!b || !vb || !full) return;
+    const s = Math.max(b[2] - b[0], b[3] - b[1]), w = Math.min(Math.max(s * 8, full.w / 10), full.w), h = w * (vb.h / vb.w);
+    setVb({ x: (b[0] + b[2]) / 2 - w / 2, y: (b[1] + b[3]) / 2 - h / 2, w, h });
+    const g = svg.getElementById("boxes");
+    g?.querySelectorAll("rect.one").forEach((r) => { r.classList.remove("pulse"); void r.getBBox(); r.classList.add("pulse"); });
+  }
   function zoomTo(refs) {  // a pinned line: zoom in only when its parts are off screen
     const bs = refs.map((r) => boxOf.get(r)).filter(Boolean); if (!bs.length || !vb) return;
     const x0 = Math.min(...bs.map((b) => b[0])), y0 = Math.min(...bs.map((b) => b[1])), x1 = Math.max(...bs.map((b) => b[2])), y1 = Math.max(...bs.map((b) => b[3]));
@@ -2722,7 +2757,7 @@ const board2d = (() => {
   let drag = null;
   svg.addEventListener("pointerdown", (e) => { if (!vb) return; drag = { x: e.clientX, y: e.clientY, vb: { ...vb }, s: pt(e).s, ref: e.target.closest?.(".pad")?.dataset.ref || null }; svg.setPointerCapture(e.pointerId); svg.classList.add("drag"); });
   svg.addEventListener("pointerup", (e) => {  // a click, not a drag: pick the part's line
-    if (drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) window.bomPick(drag.ref, e);
+    if (drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) window.bomPick(drag.ref, e, "2d");
   });
   svg.addEventListener("pointermove", (e) => {
     if (drag) { setVb({ ...drag.vb, x: drag.vb.x - (e.clientX - drag.x) * drag.s, y: drag.vb.y - (e.clientY - drag.y) * drag.s }); return; }
@@ -2745,9 +2780,9 @@ const board2d = (() => {
     svg.querySelectorAll(".pad.mok, .pad.mshort").forEach((el) => el.classList.remove("mok", "mshort"));
     for (const [r, st] of Object.entries(marks || {})) (padsOf.get(r) || []).forEach((el) => el.classList.add(st === "ok" ? "mok" : "mshort"));
   }
-  return { light, mark, zoomTo, fit, refs: () => [...padsOf.keys()], box: (r) => boxOf.get(r) };
+  return { light, mark, zoomTo, focus, fit, refs: () => [...padsOf.keys()], box: (r) => boxOf.get(r), view: () => vb && { ...vb } };
 })();
-window.kigitBom = { boards: () => BOARDS, board: () => BOARD, view: () => VIEW, stock: () => STOCK, build: () => BUILD, builds: () => BUILDS, cart: () => CART, orderedMarks, csv, csvLcsc, csvMouser, ruleLines, setExportRule: (r) => (exportRule = r), drafts: () => drafts, pending, light, board2d, lit: () => lit, look: () => LOOK,
+window.kigitBom = { located: () => located, boards: () => BOARDS, board: () => BOARD, view: () => VIEW, stock: () => STOCK, build: () => BUILD, builds: () => BUILDS, cart: () => CART, orderedMarks, csv, csvLcsc, csvMouser, ruleLines, setExportRule: (r) => (exportRule = r), drafts: () => drafts, pending, light, board2d, lit: () => lit, look: () => LOOK,
   columns: () => visibleCols().map((c) => c.id) };  // for scripted checks
 // ----------------------------------------------- notifications and the log
 // kigit's notification centre (notices.py: /notices.json), as the main GUI's
@@ -2860,7 +2895,7 @@ let framed = false;  // the board framed at the pane's real size (a hidden pane 
 function resize() {
   const w = host.clientWidth, h = host.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
-  if (model && !framed) { framed = true; view("iso"); }  // the 3D pane was hidden when the model loaded
+  if (model && !framed) { framed = true; view("iso"); refocus(); }  // the 3D pane was hidden when the model loaded
   redraw();
 }
 new ResizeObserver(resize).observe(host);
@@ -2959,8 +2994,24 @@ function light(refs) {
   redraw();
 }
 let pendingMarks = null;
-window.bom3d = { light: (refs) => model && light(refs), mark: (m) => { pendingMarks = m; if (model) mark(m); },
-  pick: (x, y) => at(x, y), lit: () => litGroup.children.length, marked: () => markGroup.children.length };
+// A part found: the camera turns to it and comes close, keeping its angle.
+// No 3D model of the part: its place from the 2D board (x = X/1000, z = Y/1000).
+function focus(ref, box2d) {
+  let c, s;
+  if (boxes.has(ref)) { const b = boxes.get(ref); c = b.getCenter(new THREE.Vector3()); s = b.getSize(new THREE.Vector3()).length(); }
+  else if (box2d) { c = new THREE.Vector3((box2d[0] + box2d[2]) / 2000, box.max.y, (box2d[1] + box2d[3]) / 2000); s = Math.hypot(box2d[2] - box2d[0], box2d[3] - box2d[1]) / 1000; }
+  else return;
+  const dir = camera.position.clone().sub(controls.target).normalize(), d = Math.max(s * 6, size * 0.12);
+  controls.target.copy(c); camera.position.copy(c.clone().add(dir.multiplyScalar(d))); controls.update(); redraw();
+}
+// The part found on the page (a reference clicked), snapped to now that the model can show it.
+function refocus() {
+  const r = window.kigitBom?.located?.();
+  if (r) focus(r, window.kigitBom.board2d.box(r));
+}
+window.bom3d = { focus: (ref, box2d) => model && focus(ref, box2d), light: (refs) => model && light(refs), mark: (m) => { pendingMarks = m; if (model) mark(m); },
+  pick: (x, y) => at(x, y), lit: () => litGroup.children.length, marked: () => markGroup.children.length,
+  view: () => ({ loaded: !!model, target: controls.target.toArray(), camera: camera.position.toArray() }) };
 
 // Hovering a part: the ray against each part's box (cheap on big boards);
 // of the boxes it's in at once, the smallest; not through the board.
@@ -3005,7 +3056,7 @@ renderer.domElement.addEventListener("pointerleave", () => window.bomHover(null)
 let downAt = null;  // a click, not an orbit: pick the part's line
 renderer.domElement.addEventListener("pointerdown", (e) => { downAt = [e.clientX, e.clientY]; });
 renderer.domElement.addEventListener("pointerup", (e) => {
-  if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 4) window.bomPick(at(e.clientX, e.clientY), e);
+  if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 4) window.bomPick(at(e.clientX, e.clientY), e, "3d");
   downAt = null;
 });
 document.getElementById("parts3d").addEventListener("click", (e) => {
@@ -3043,6 +3094,7 @@ function load(url) {
     window.bom3d.light(window.kigitBom?.lit?.() ?? null);
     // The carts' colours: asked for now (the page may have asked before this module existed).
     if (window.kigitBomMarked) window.kigitBomMarked(); else if (pendingMarks) mark(pendingMarks);
+    refocus();  // a part found while the model was being made
   }, undefined, (err) => { msg.className = "msg err"; msg.textContent = "Couldn't load the 3D model: " + (err?.message || err); });
 }
 // Wait for KiCad to make the model (seconds to a minute or two on a big board).

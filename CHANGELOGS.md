@@ -6,6 +6,7 @@ All notable changes to kigit, newest first. The format follows [Keep a Changelog
 
 ### Added
 
+- **Find one part on the board**: click a single reference in the BOM's References column (*C14* in "C5, C6, C14, C19") and the PCB and 3D views snap to that part, lit alone, its box pulsing; click again or Esc to let go. If the 3D model is still being made, the 3D view turns to the part once it's ready. Clicking a part on the PCB view turns the 3D view to it (and the other way round). Hovering a reference or an Assemble part chip lights just that part. Selecting whole lines works as before.
 - **LCSC in Look up, with no key**: Look up now also searches LCSC, through [jlcparts](https://github.com/yaqwsx/jlcparts)' free daily copy of JLCPCB's catalogue: by LCSC number, MPN or words, with JLCPCB's stock and prices (USD). The index (about 10 MB) is downloaded once a day and searched on your computer; offline, the last download is used and Look up says how old it is. **?** in the LCSC column says how it works and where the files are (**Copy**, **Open**, **Refresh now**). Look up now works with no keys at all. `kigit bom --lcsc-info`, `--lcsc-refresh`.
 - **Digi-Key carts**: **Import cart ▾** → **Digi-Key cart…** reads Digi-Key's cart CSV (its own "...-ND" numbers, MPNs, Customer Reference), matched like the others, and shows what's **on backorder** at Digi-Key. **Export CSV ▾** → **Digi-Key BOM Manager** writes the references into Customer Reference, so they come back with the cart. The Ordered column filters by the Digi-Key cart too.
 

@@ -302,7 +302,7 @@ def test_hidden_panes_fit_the_board_when_shown() -> None:
     the board is fitted (2D) or framed (3D) once the pane is shown."""
     page = _page()
     assert 'addEventListener("resize", () => { if (drawn && !full && measure()) fit(); })' in page
-    assert 'if (model && !framed) { framed = true; view("iso"); }' in page
+    assert 'if (model && !framed) { framed = true; view("iso"); refocus(); }' in page
 
 
 def test_buy_on_the_page() -> None:
@@ -429,7 +429,7 @@ def test_lines_select_like_files() -> None:
     page = _page()
     assert "let sel = new Set(), anchor = null" in page and "function select(i, e, ordered)" in page
     assert "e.ctrlKey || e.metaKey" in page and "e.shiftKey && anchor !== null" in page
-    assert "window.bomPick(drag.ref, e)" in page and "window.bomPick(at(e.clientX, e.clientY), e)" in page
+    assert 'window.bomPick(drag.ref, e, "2d")' in page and 'window.bomPick(at(e.clientX, e.clientY), e, "3d")' in page
     assert 'id="selinfo"' in page and '$("selclear").addEventListener("click", clearSel)' in page
     assert "pinned" not in page.split("// What's lit")[1].split("// ---------------------------------------------------------------- the table")[0]
 
@@ -628,3 +628,20 @@ def test_column_layouts_per_view_are_saved_for_next_time(monkeypatch, tmp_path: 
         assert bom.load_columns() == {}  # a damaged file: the defaults (and a warning in the log)
     finally:
         bom.jobs.pop("cols", None)
+
+
+def test_a_single_part_can_be_found_on_the_board() -> None:
+    """Each reference in the References column is clickable: it lights that one
+    part, snaps the PCB and 3D views to it (its box pulsing), and stays until
+    it's clicked again or Esc; whole-line selection is unchanged."""
+    page = _page()
+    assert 'data-loc="${esc(r)}"' in page and "function locate(ref)" in page
+    assert "function focus(ref) {" in page and "function focus(ref, box2d) {" in page  # 2D and 3D
+    assert "window.bom3d?.focus(located, board2d.box(located))" in page
+    assert "if (located) locate(located);" in page  # Esc lets go of it first
+    assert "isn't on the PCB" in page  # a part with no pads says so
+    # A part found before the 3D model is ready is snapped to once it loads (and when its pane is first shown).
+    assert page.count("refocus();") >= 2 and "function refocus()" in page
+    # A part clicked on one board turns the other to it.
+    assert 'window.bomPick(drag.ref, e, "2d")' in page and 'window.bomPick(at(e.clientX, e.clientY), e, "3d")' in page
+    assert 'if (from === "2d") window.bom3d?.focus(ref, board2d.box(ref));' in page and 'if (from === "3d") board2d.focus(ref);' in page
