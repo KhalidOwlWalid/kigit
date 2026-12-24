@@ -213,6 +213,35 @@ TEST_CASE("kigit bom --set-key: keys go into the keyring (secret on stdin), and 
     TempDir tmp;
     fs::path ring = tmp / "ring", state = tmp / "state";
     fs::create_directories(ring);
+#ifdef __APPLE__
+    // A stand-in security: find/delete via args, add via -i with commands on
+    // stdin, keeping plain values as s_<name> and noting its arguments.
+    fs::path tool = tmp / "security";
+    std::ofstream(tool) << "#!/bin/sh\nD=\"" << ring.string() << "\"\n" << R"SHELL(echo "$*" >> "$D/args.log"
+cmd=$1; shift; name=; prev=
+for a in "$@"; do [ "$prev" = -a ] && name=$a; prev=$a; done
+case $cmd in
+  -i) line=$(cat); name=; hex=; prev=
+      for a in $line; do
+        [ "$prev" = -a ] && name=${a#\"} && name=${name%\"}
+        [ "$prev" = -X ] && hex=$a
+        prev=$a
+      done
+      printf '%s' "$hex" | xxd -r -p > "$D/s_$name" ;;
+  find-generic-password)
+      if [ -f "$D/s_$name" ]; then
+        v=$(cat "$D/s_$name")
+        case "$v" in
+          *\\*) printf 'password: 0x%s\n' "$(printf '%s' "$v" | xxd -p -c 999 | tr '[:lower:]' '[:upper:]')" >&2 ;;
+          *) printf 'password: "%s"\n' "$v" >&2 ;;
+        esac
+      else echo 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' >&2; exit 44; fi ;;
+  delete-generic-password)
+      [ -f "$D/s_$name" ] || exit 44
+      rm -f "$D/s_$name" ;;
+esac
+)SHELL";
+#else
     // A stand-in secret-tool: keeps each secret as a file named by its name
     // attribute, and notes its arguments.
     fs::path tool = tmp / "secret-tool";
@@ -226,6 +255,7 @@ TEST_CASE("kigit bom --set-key: keys go into the keyring (secret on stdin), and 
                            "  lookup) [ -f \"$D/s_$name\" ] && cat \"$D/s_$name\" || exit 1 ;;\n"
                            "  clear) rm -f \"$D/s_$name\" ;;\n"
                            "esac\n";
+#endif
     fs::permissions(tool, fs::perms::owner_all);
     kigit::platform::set_env("KIGIT_SECRET_TOOL", tool.string());
     kigit::platform::set_env("XDG_STATE_HOME", state.string());
@@ -238,7 +268,11 @@ TEST_CASE("kigit bom --set-key: keys go into the keyring (secret on stdin), and 
     // Saved: into the keyring, through stdin; the file has none of it.
     RunResult set = run("printf 'RING-KEY\\n' | " + bin + " bom --no-log --set-key mouser");
     REQUIRE(set.code == 0);
+#ifdef __APPLE__
+    CHECK(set.err.find("the macOS Keychain") != std::string::npos);
+#else
     CHECK(set.err.find("keyring") != std::string::npos);
+#endif
     CHECK(read_text(ring / "s_mouser") == "RING-KEY");
     CHECK(read_text(ring / "args.log").find("RING-KEY") == std::string::npos); // never an argument
     CHECK((!fs::exists(keys) || read_text(keys).find("RING-KEY") == std::string::npos));
@@ -270,6 +304,19 @@ TEST_CASE("kigit bom --set-key: keys go into the keyring (secret on stdin), and 
     CHECK(status["mouser"]["where"] == "keyring");
     CHECK(read_text(ring / "s_mouser") == "OLD-FILE-KEY");
     CHECK(read_text(keys).find("OLD-FILE-KEY") == std::string::npos);
+
+#ifdef __APPLE__
+    // security -g prints 0x hex when the value has a backslash; read-back is exact.
+    REQUIRE(run("printf 'BACK\\\\SLASH\\n' | " + bin + " bom --no-log --set-key mouser").code == 0);
+    CHECK(run(quote(tool) + " find-generic-password -s kigit -a mouser").err.find(
+              "password: 0x4241434B5C534C415348") != std::string::npos);
+    CHECK(read_text(ring / "s_mouser") == "BACK\\SLASH");
+    CHECK(read_text(ring / "args.log").find("BACK") == std::string::npos);
+    status = parse(run_kigit("bom --no-log --keys"));
+    CHECK(status["mouser"]["set"] == true);
+    CHECK(status["mouser"]["where"] == "keyring");
+    CHECK(read_text(keys).find("BACK") == std::string::npos);
+#endif
 
     // No keyring answering: the file, and said so.
     fs::path broken = tmp / "broken-tool";

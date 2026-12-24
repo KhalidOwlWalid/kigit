@@ -1244,6 +1244,10 @@ def keyring_fix(store: dict, distro: list[str] | None = None, system: str | None
                           (":" if command else " (your distribution's libsecret tools package)."),
                           ], "command": command}
     if "answered" in why:
+        if system == "darwin":
+            return {"steps": ["The macOS Keychain wouldn't answer (it may be locked). Unlock it in Keychain Access, "
+                              "then restart kigit, or keep the file (only you can read it)."],
+                    "command": ""}
         return {"steps": ["No keyring is running in this session. That's usual over SSH or without a desktop: "
                           "log in to your desktop and start kigit there, or keep the file (only you can read it)."],
                 "command": ""}

@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/v/release/KhalidOwlWalid/kigit?label=release&color=7e57c2)](https://github.com/KhalidOwlWalid/kigit/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-khalidowlwalid.github.io-7e57c2?logo=materialformkdocs&logoColor=white)](https://khalidowlwalid.github.io/kigit/)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
-![Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-58a6ff)
+![Windows, Linux and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-58a6ff)
 ![KiCad 6+](https://img.shields.io/badge/KiCad-6%2B-314CB0?logo=kicad&logoColor=white)
 [![MIT license](https://img.shields.io/badge/license-MIT-3fb950)](LICENSE)
 [![Built with Claude](https://img.shields.io/badge/built%20with-Claude-D97757?logo=claude&logoColor=white)](https://claude.com/claude-code)
@@ -108,7 +108,7 @@ The other two I didn't even know existed when I started. Funnily enough, not eve
 
 KiCAD-Prism and KiHub are in the same space and cover a lot of what kigit does. KiCAD-Prism is a whole package: free, open source, and the demos look amazing. But it needs a fair bit of Docker setup, which can be a turn-off if you're a hobbyist who just wants to design boards. KiHub needs a login, doesn't run offline, and is really aimed at teams collaborating (PR reviews and that kind of thing).
 
-Me? I'm a hobbyist who only recently got into PCB design and out of this frustration, I figured: why not just make my own PCB diff that does just enough for what I need? Nothing fancy. It runs locally, it's a simple download, and it works on Linux and Windows. (Sorry macOS folks, I'm broke and not about to buy a Mac just for this.)
+Me? I'm a hobbyist who only recently got into PCB design and out of this frustration, I figured: why not just make my own PCB diff that does just enough for what I need? Nothing fancy. It runs locally, it's a simple download, and it works on Linux, Windows and macOS (Apple Silicon).
 
 So, what kigit is **not** is a collaboration tool. It's for people who wants a simple app they can download, or open in a browser, to check what changed in their PCB designs. That's it.
 

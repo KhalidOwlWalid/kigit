@@ -487,10 +487,10 @@ std::tm local_time(std::time_t t) {
 fs::path home_dir() { return env("HOME").empty() ? fs::path("/tmp") : fs::path(env("HOME")); }
 
 fs::path state_dir() {
+    if (!env("XDG_STATE_HOME").empty()) return env("XDG_STATE_HOME");
 #ifdef __APPLE__
     return home_dir() / "Library" / "Application Support";
 #else
-    if (!env("XDG_STATE_HOME").empty()) return env("XDG_STATE_HOME");
     return home_dir() / ".local" / "state";
 #endif
 }
@@ -516,6 +516,14 @@ std::string command_line(const std::vector<std::string>& args) {
 }
 
 namespace {
+
+#ifndef _WIN32
+std::string first_line(std::string s) {
+    s = s.substr(0, s.find('\n'));
+    while (!s.empty() && (s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+#endif
 
 std::string size_text(size_t n) {
     char buf[32];
@@ -592,8 +600,9 @@ std::optional<fs::path> find_kicad_cli() {
 }
 
 // ------------------------------------------------------------------ keyring
-// Secrets are named "kigit:<name>" (Windows) or found by the attributes
-// service=kigit name=<name> (Secret Service).
+// Secrets are named "kigit:<name>" (Windows), found by the attributes
+// service=kigit name=<name> (Secret Service), or by service=kigit and
+// account=<name> (macOS Keychain).
 
 #if defined(_WIN32)
 
@@ -642,10 +651,92 @@ bool secret_delete(const std::string& name) {
 
 #elif defined(__APPLE__)
 
-Keyring keyring() { return {false, "", "the macOS Keychain isn't supported yet"}; }
-std::optional<std::string> secret_get(const std::string&) { return std::nullopt; }
-bool secret_set(const std::string&, const std::string&, const std::string&) { return false; }
-bool secret_delete(const std::string&) { return false; }
+namespace {
+
+std::string security_tool() {
+    if (std::string set = env("KIGIT_SECRET_TOOL"); !set.empty()) return set;
+    return "/usr/bin/security";
+}
+
+// security -i parses its own command line, with double quotes and backslash escapes.
+std::string security_arg(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + '"';
+}
+
+std::string hex_of(const std::string& value) {
+    static const char* digits = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size() * 2);
+    for (unsigned char c : value) {
+        out += digits[c >> 4];
+        out += digits[c & 15];
+    }
+    return out;
+}
+
+} // namespace
+
+Keyring keyring() {
+    static const Keyring k = [] {
+        Keyring r;
+        if (env("KIGIT_KEYRING") == "off") { r.why = "turned off (KIGIT_KEYRING=off)"; return r; }
+        // 44: "The specified item could not be found in the keychain" = it answered.
+        RunResult probe = run({security_tool(), "find-generic-password", "-s", "kigit", "-a", "kigit-probe", "-g"}, true);
+        if (probe.code == 44 || probe.code == 0) {
+            r.available = true;
+            r.name = "the macOS Keychain";
+        } else {
+            r.why = "no keychain answered" + (first_line(probe.err).empty() ? std::string() : ": " + first_line(probe.err));
+        }
+        return r;
+    }();
+    return k;
+}
+
+std::optional<std::string> secret_get(const std::string& name) {
+    if (!keyring().available) return std::nullopt;
+    // -g marks hex output with "0x" on stderr, so a hex-looking key isn't decoded by mistake.
+    RunResult r = run({security_tool(), "find-generic-password", "-s", "kigit", "-a", name, "-g"}, true);
+    if (r.code != 0) return std::nullopt;
+    size_t pos = r.err.find("password: ");
+    if (pos == std::string::npos) return std::nullopt;
+    pos += 10;
+    size_t end = r.err.find('\n', pos);
+    if (end == std::string::npos) end = r.err.size();
+    std::string p = r.err.substr(pos, end - pos);
+    if (p.rfind("0x", 0) == 0) {
+        auto nibble = [](char c) { return c <= '9' ? c - '0' : (c <= 'F' ? c - 'A' + 10 : c - 'a' + 10); };
+        std::string out;
+        size_t i = 2;
+        while (i + 1 < p.size() && std::isxdigit(static_cast<unsigned char>(p[i])) &&
+               std::isxdigit(static_cast<unsigned char>(p[i + 1]))) {
+            out += static_cast<char>((nibble(p[i]) << 4) | nibble(p[i + 1]));
+            i += 2;
+        }
+        return i == 2 ? std::nullopt : std::optional<std::string>(out);
+    }
+    if (p.size() < 2 || p.front() != '"' || p.back() != '"') return std::nullopt;
+    return p.substr(1, p.size() - 2);
+}
+
+bool secret_set(const std::string& name, const std::string& label, const std::string& value) {
+    if (!keyring().available) return false;
+    // security -i reads commands from stdin: the secret goes as hex, never in argv.
+    std::string cmd = "add-generic-password -a " + security_arg(name) + " -s kigit -l " + security_arg(label) +
+                      " -U -X " + hex_of(value) + "\n";
+    return run_input({security_tool(), "-i"}, cmd, true).code == 0;
+}
+
+bool secret_delete(const std::string& name) {
+    if (!keyring().available) return false;
+    RunResult r = run({security_tool(), "delete-generic-password", "-s", "kigit", "-a", name}, true);
+    return r.code == 0 || r.code == 44;
+}
 
 #else
 
@@ -655,12 +746,6 @@ std::string secret_tool() {
     if (std::string set = env("KIGIT_SECRET_TOOL"); !set.empty()) return set;
     auto found = find_program("secret-tool");
     return found ? found->string() : "";
-}
-
-std::string first_line(std::string s) {
-    s = s.substr(0, s.find('\n'));
-    while (!s.empty() && (s.back() == '\r' || s.back() == ' ')) s.pop_back();
-    return s;
 }
 
 } // namespace

@@ -3,7 +3,7 @@
 ## Requirements
 
 - **git** on your PATH ([Git for Windows](https://git-scm.com/download/win) on Windows)
-- Windows 10/11 or Linux x86-64 (Ubuntu 22.04+, Debian 12+, Fedora 36+ or similar)
+- Windows 10/11, Linux x86-64 (Ubuntu 22.04+, Debian 12+, Fedora 36+ or similar), or macOS on Apple Silicon (deployment target macOS 11.0; tested on a recent macOS)
 
 ## Windows
 
@@ -46,6 +46,23 @@ kigit uninstall --purge    # also the app folder (logs, recent projects, the GUI
 It removes only kigit's own files (`~/.local/bin/kigit`, `~/.local/share/kigit`, `~/.local/libexec/kigit`), whichever folder you unpacked it into.
 
 See [App Folder](app-folder.md) for what's in that last one.
+
+## macOS
+
+Download `kigit-<version>-macos-arm64.tar.gz` from the [Releases](https://github.com/KhalidOwlWalid/kigit/releases) page. It's an Apple Silicon (arm64) build: there's no Intel build (Intel Macs can build from source, untested). The deployment target is macOS 11.0, but it has only been tested on a recent macOS.
+
+The binaries aren't signed or notarised by Apple, so a tarball downloaded with a browser is quarantined and Gatekeeper blocks the binaries inside it. Clear the quarantine attribute on the tarball *before* unpacking (whether with `tar` or by double-clicking in Finder — it otherwise carries over to the unpacked files):
+
+```sh
+xattr -d com.apple.quarantine kigit-*-macos-arm64.tar.gz   # skip if you downloaded with curl
+mkdir -p ~/.local
+tar -xzf kigit-*-macos-arm64.tar.gz -C ~/.local --strip-components=1
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # ~/.local/bin isn't on PATH by default
+```
+
+`~/.local` may not exist yet, hence `mkdir -p`. Restart your terminal (or run `source ~/.zshrc`), then `kigit --version`. The layout is the same as the Linux download (`bin/kigit`, `share/kigit`, and its own uv in `libexec/kigit`).
+
+To uninstall, follow the [Linux section](#linux): `kigit uninstall` and `kigit uninstall --purge` work the same way here.
 
 ## Build from source
 

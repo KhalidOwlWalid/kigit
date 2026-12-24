@@ -24,6 +24,18 @@ kigit keeps a few files of its own (logs, your recent projects, the GUI's Python
     xdg-open ~/.local/state/kigit
     ```
 
+=== "macOS"
+
+    ```text
+    ~/Library/Application Support/kigit
+    ```
+
+    Or `$XDG_STATE_HOME/kigit` if you've set `XDG_STATE_HOME` (as on Linux). To open it:
+
+    ```sh
+    open ~/Library/Application\ Support/kigit
+    ```
+
 In the GUI, the :material-receipt-text: log button shows the log's full path and has an **Open folder** button.
 
 ## What's in it
@@ -43,7 +55,7 @@ In the GUI, the :material-receipt-text: log button shows the log's full path and
 | `gui-env/` | The GUI's Python and packages, set up the first time you run `kigit gui` | the installed kigit |
 | `example/` | The [example project](example.md), if you tried it from the GUI | the GUI |
 
-`gui-env/` is only there for an installed kigit (the Windows installer or zip, the Linux download); one built from source uses `gui/.venv` in the source folder instead.
+`gui-env/` is only there for an installed kigit (the Windows installer or zip, the Linux and macOS downloads); one built from source uses `gui/.venv` in the source folder instead.
 
 ## Moving it
 

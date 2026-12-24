@@ -4,7 +4,7 @@
 
 kigit is a visual diff for KiCad projects kept in git. Text diffs of `.kicad_pcb` and `.kicad_sch` files are thousands of lines of coordinates. kigit turns them into a picture of the board and schematic where every change is coloured, so you can review a layout change the way you'd review code.
 
-It is a single command-line program (C++) plus an optional GUI. It runs on Windows and Linux.
+It is a single command-line program (C++) plus an optional GUI. It runs on Windows, Linux and macOS (Apple Silicon).
 
 It requires no internet connection, no logins, simply just an offline application that you can use to review your PCB changes.
 
@@ -94,4 +94,4 @@ Follow the given order to see how kigit works from end-to-end:
 - Footprint graphics (courtyards, fab) aren't drawn; silkscreen is optional.
 - Zones (copper pours) are drawn from the newer revision only and aren't diffed, because refilling a pour changes its shape every time.
 - Old KiCad 5 boards are parsed but less tested.
-- macOS isn't supported for now.
+- The macOS download is Apple Silicon only (no Intel build, and Intel Macs building from source are untested); only a recent macOS has been tested.

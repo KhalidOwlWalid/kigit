@@ -4,7 +4,7 @@
 // started (kigit_2026-10-28_14-03-12_12345.log), in the log folder:
 //   --log-dir DIR, else $KIGIT_LOG_DIR, else <app data>/kigit/log
 //   (~/.local/state on Linux, ~/Library/Application Support on macOS,
-//   %LOCALAPPDATA% on Windows)
+//   %LOCALAPPDATA% on Windows; $XDG_STATE_HOME overrides the first two)
 // The GUI passes --log-file so its session and every kigit call it makes
 // share one file. Old logs are kept.
 //

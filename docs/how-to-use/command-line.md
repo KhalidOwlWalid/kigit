@@ -62,7 +62,7 @@ The bill of materials of the schematic (the working tree, or REV): a line per pa
 kigit uninstall [--yes] [--purge]
 ```
 
-Removes the kigit you ran: its program, the GUI and the example files (on Linux `bin/kigit`, `share/kigit` and `libexec/kigit` under where you unpacked it; the folders around them stay). It lists them, says what each is, and asks first; `--yes` doesn't ask. `--purge` also removes the [app folder](../app-folder.md) (logs, recent projects, the GUI's Python), listing what's in it first, with a warning if the example project made by the GUI is there. Your projects, and their reviews, notes and discussions, are never touched: they're in each project's `reviews/` folder. On Windows it starts the installer's uninstaller. It does nothing for a kigit built from source.
+Removes the kigit you ran: its program, the GUI and the example files (on Linux and macOS `bin/kigit`, `share/kigit` and `libexec/kigit` under where you unpacked it; the folders around them stay). It lists them, says what each is, and asks first; `--yes` doesn't ask. `--purge` also removes the [app folder](../app-folder.md) (logs, recent projects, the GUI's Python), listing what's in it first, with a warning if the example project made by the GUI is there. Your projects, and their reviews, notes and discussions, are never touched: they're in each project's `reviews/` folder. On Windows it starts the installer's uninstaller. It does nothing for a kigit built from source.
 
 ## The GUI
 
@@ -70,7 +70,7 @@ Removes the kigit you ran: its program, the GUI and the example files (on Linux 
 kigit gui [FOLDER] [--port N] [--native | --browser]
 ```
 
-Starts the [GUI](gui.md) in FOLDER (default: here). Started outside a KiCad project, it opens on your recent projects. `--port N` picks the port (default: 8765 or the next free one); It opens in your browser; `--native` opens a window of its own instead.
+Starts the [GUI](gui.md) in FOLDER (default: here). Started outside a KiCad project, it opens on your recent projects. `--port N` picks the port (default: 8765 or the next free one); It opens in your browser; `--native` opens a window of its own instead on Windows (elsewhere it falls back to the browser).
 
 ## Scripting
 
@@ -98,6 +98,7 @@ Every run keeps a log named after when it started, in the `log/` folder of kigit
 | Platform | Default folder |
 | --- | --- |
 | Linux | `~/.local/state/kigit/log/` |
+| macOS | `~/Library/Application Support/kigit/log/` |
 | Windows | `%LOCALAPPDATA%\kigit\log\` |
 
 `--log-dir DIR` (or the `KIGIT_LOG_DIR` environment variable) puts them elsewhere; `--no-log` writes none.

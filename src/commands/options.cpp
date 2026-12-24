@@ -78,7 +78,9 @@ LOGGING
     Every run writes a session log, named after when it started
     (kigit_2026-10-28_14-03-12_<pid>.log). Old logs are kept.
         --log-dir DIR   Folder for log files (default: $KIGIT_LOG_DIR,
-                        else ~/.local/state/kigit/log)
+                        else the app folder's kigit/log: $XDG_STATE_HOME
+                        on Linux and macOS, then ~/.local/state,
+                        ~/Library/Application Support or %LOCALAPPDATA%)
         --log-file FILE Append to this file instead (used by the GUI so a
                         session and the kigit calls it makes share one log)
         --log-stderr    Also print log lines to stderr (= --console-level info)
