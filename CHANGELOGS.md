@@ -14,6 +14,7 @@ All notable changes to kigit, newest first. The format follows [Keep a Changelog
 ### Fixed
 
 - **Values with the unit letter as the decimal point** (`5k1R`, `1n8F`, `4u7`) are read the same as `5.1k`, `1.8nF`, `4.7uF` everywhere: capacitors and inductors are now searched as `1.8nF`, not `1n8F`; a `10kR` or `5k1R` resistor finds its `10k` / `5.1k` row in your inventory; and cart rows match lines written `5k1R` or `2M2R`.
+- **Board pictures on the landing page**: a card shows its board's new picture as soon as it's made, and the other boards get theirs too; before, an error stopped it after the first one.
 
 ## [0.3.1] - 2026-11-22
 

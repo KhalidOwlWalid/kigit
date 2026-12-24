@@ -204,7 +204,7 @@ async def render(board: str, out_file: Path) -> Path:
     render, so kigit makes a 2D picture). An older picture in the other
     format is removed."""
     out, _ = await _run("-C", board, "-q", "--render", "-o", str(out_file))
-    made = Path(out.strip().splitlines()[-1]) if out.strip() else out_file
+    made = Path(out.decode().strip().splitlines()[-1]) if out.strip() else out_file
     for other in (out_file.with_suffix(".png"), out_file.with_suffix(".svg")):
         if other != made:
             other.unlink(missing_ok=True)

@@ -85,7 +85,7 @@ def test_render_keeps_the_picture_kigit_made(tmp_path, monkeypatch) -> None:
 
     async def fake_run(*args):
         svg.write_text("<svg/>", encoding="utf-8")
-        return f"{svg}\n", ""
+        return f"{svg}\n".encode(), ""  # bytes, like the real _run
 
     png.write_bytes(b"old")
     monkeypatch.setattr(kigit, "_run", fake_run)
