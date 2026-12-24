@@ -1,16 +1,18 @@
-# Builds the release downloads for Windows and Linux and publishes them as a
-# GitHub Release.
+# Builds the release downloads for Windows, Linux and macOS and publishes them
+# as a GitHub Release.
 #
 # To release: set the version in CMakeLists.txt (project(kigit VERSION x.y.z)),
 # commit, then tag and push the tag:
 #     git tag v0.1.1 && git push origin v0.1.1
-# GitHub then builds and tests on Windows and Linux (in parallel), and when
-# both pass creates the release "v0.1.1" with:
+# GitHub then builds and tests on Windows, Linux and macOS (in parallel), and
+# when all three pass creates the release "v0.1.1" with:
 #     kigit-0.1.1-setup.exe              Windows installer (per user, no admin; adds kigit
 #                                        to PATH and a Start menu entry for the GUI)
 #     kigit-0.1.1-windows-x64.zip        Windows portable: unzip anywhere, run bin\kigit.exe
 #     kigit-0.1.1-linux-x86_64.tar.gz    Linux: unpack into ~/.local (bin/kigit,
 #                                        share/kigit/gui, libexec/kigit/uv)
+#     kigit-0.1.1-macos-arm64.tar.gz     macOS 11+ arm64: unpack anywhere; the binary is
+#                                        unsigned, so Gatekeeper quarantines a browser download
 #
 # "Run workflow" on the Actions tab builds the same files without releasing
 # (download them from the run's Artifacts) to try a build first.
@@ -142,9 +144,68 @@ jobs:
           name: linux
           path: dist/*
 
+  macos:
+    name: macOS
+    # macOS 11.0 (Big Sur) is the first arm64 release; that's the binary's
+    # deployment target, so it runs on any arm64 Mac.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true # libraries in submodules/
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKIGIT_PORTABLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          version=$(build/kigit --version --no-log | sed 's/^kigit //')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match the version in CMakeLists.txt ($version)"; exit 1
+          fi
+          name=kigit-$version-macos-arm64
+          mkdir -p "stage/$name"
+          cmake --install build --prefix "stage/$name"
+          mkdir -p "stage/$name/libexec/kigit"
+          install -m755 "$(command -v uv)" "stage/$name/libexec/kigit/uv"
+          for bin in "stage/$name/bin/kigit" "stage/$name/libexec/kigit/uv"; do
+            lipo -archs "$bin" | grep -qw arm64 || { echo "$bin isn't arm64"; exit 1; }
+          done
+          mkdir -p dist
+          tar -czf "dist/$name.tar.gz" -C stage "$name"
+
+      # Unpack it the way a user would, then run it.
+      - name: Try the package
+        run: |
+          mkdir -p "$RUNNER_TEMP/try"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/try" --strip-components=1
+          "$RUNNER_TEMP/try/bin/kigit" --version --no-log
+          test -f "$RUNNER_TEMP/try/share/kigit/gui/pyproject.toml"
+          test -x "$RUNNER_TEMP/try/libexec/kigit/uv"
+          test -f "$RUNNER_TEMP/try/share/kigit/LICENSE"
+          test -f "$RUNNER_TEMP/try/share/kigit/THIRD_PARTY_NOTICES.md"
+          # Only system libraries (/usr/lib, /System), nothing that may be missing elsewhere.
+          otool -L "$RUNNER_TEMP/try/bin/kigit"
+          if otool -L "$RUNNER_TEMP/try/bin/kigit" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
+            echo "kigit links a library outside the system libraries"; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
   publish:
     name: Publish release
-    needs: [windows, linux]
+    needs: [windows, linux, macos]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
