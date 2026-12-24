@@ -149,8 +149,8 @@ Other folders:
   `docs/app-folder.md` lists what's kept in `<app data>/kigit`; update it
   when something new is stored there, and link to it from the page that
   mentions it.
-- `.github/workflows/`: `ci.yml` (build and test on Windows and Linux on
-  every push), `release.yml` (Windows release on a `v*` tag).
+- `.github/workflows/`: `ci.yml` (build and test on Windows, Linux and
+  macOS on every push), `release.yml` (release for all three on a `v*` tag).
 
 ## Build and test
 
@@ -165,7 +165,7 @@ ctest --test-dir build -L gui     # GUI (needs uv)
 
 - C++20, CMake 3.16+ (tested up to 4.x).
 - Libraries are git submodules in `submodules/`, each pinned to a release
-  tag: `json` (nlohmann_json v3.11.3), `spdlog` (v1.14.1), `miniz` (3.0.2,
+  tag: `json` (nlohmann_json v3.11.3), `spdlog` (v1.17.0), `miniz` (3.0.2,
   gzip), `doctest` (v2.4.11, tests only). They're built in with `add_subdirectory`; nothing is
   taken from the system or downloaded at configure time. CMake stops with a
   hint if one is missing. They're shallow (`shallow = true` in
@@ -283,8 +283,10 @@ at once. localStorage settings are per origin, so per port.
   `$KIGIT_<SITE>_API_KEY`, else the OS keyring (`platform::keyring`,
   `secret_get/set/delete`: Linux Secret Service via `secret-tool`
   (`$KIGIT_SECRET_TOOL`; attributes service=kigit name=<site>, the secret
-  on stdin), Windows Credential Manager `kigit:<site>` (DPAPI), macOS not
-  yet; probed once per process; `KIGIT_KEYRING=off` turns it off; tests
+  on stdin), Windows Credential Manager `kigit:<site>` (DPAPI), macOS
+  Keychain via `/usr/bin/security` (also replaced by `$KIGIT_SECRET_TOOL`;
+  service=kigit account=<site>; saved as hex through `security -i` on stdin,
+  read with `-g`, which marks hex output with `0x`); probed once per process; `KIGIT_KEYRING=off` turns it off; tests
   and the GUI tests set it off or use a stand-in), else
   `<app data>/kigit/parts-keys.json` (owner only), set by `--set-key SITE`
   from stdin. `store.cpp` `read_secret` moves a key found in the file into
@@ -387,8 +389,8 @@ at once. localStorage settings are per origin, so per port.
   `search_url` per site prefers that site's own number.
 - Logging: every run writes a session log
   (`kigit_<date>_<time>_<pid>.log`) in `$KIGIT_LOG_DIR` or the app data
-  folder (`%LOCALAPPDATA%`, `~/Library/Application Support`, or
-  `$XDG_STATE_HOME`/`~/.local/state`, then `kigit/log`). Flags:
+  folder (`%LOCALAPPDATA%`; on Linux and macOS `$XDG_STATE_HOME`, else
+  `~/.local/state` or `~/Library/Application Support`; then `kigit/log`). Flags:
   `--log-dir`, `--log-file` (append; the GUI uses this so a GUI session and
   its kigit calls share one file, and kigit then logs `run:`/`done:` instead
   of session start/end), `--log-stderr`, `--no-log`. Pattern:
@@ -1270,12 +1272,12 @@ at once. localStorage settings are per origin, so per port.
   the exe, then in `<exe>/../libexec/kigit`, then on PATH. The installed copy keeps its Python environment in
   `<app data>/kigit/gui-env` and runs `--no-dev --frozen` (from `uv.lock`).
 
-## Releases (Windows)
+## Releases
 
 1. Set `project(kigit VERSION x.y.z)` in `CMakeLists.txt` and commit.
 2. `git tag vx.y.z && git push origin vx.y.z`.
 
-`release.yml` has three jobs:
+`release.yml` has four jobs:
 
 - **windows** (`windows-latest`): build with `-DKIGIT_PORTABLE=ON`, test,
   stage `cmake --install` output plus `uv.exe` in `bin`, then build
@@ -1285,7 +1287,10 @@ at once. localStorage settings are per origin, so per port.
   `-DKIGIT_PORTABLE=ON`, test, then package
   `kigit-x.y.z-linux-x86_64.tar.gz` (`bin/kigit`, `share/kigit/gui`,
   `libexec/kigit/uv`), unpack it and check it runs and links only glibc.
-- **publish** (tags only, after both pass): one GitHub Release with all
+- **macos** (`macos-latest`, arm64; deployment target 11.0): as linux, giving
+  `kigit-x.y.z-macos-arm64.tar.gz`; checks that kigit and uv are arm64 and
+  that kigit links only system libraries.
+- **publish** (tags only, after all three pass): one GitHub Release with all
   files.
 
 The tag must match the CMake version or the job fails. "Run workflow" by
@@ -1301,15 +1306,16 @@ The installer is per-user (no admin): `%LOCALAPPDATA%\Programs\kigit`,
 `bin` added to the user PATH, a Start menu entry running `kigit gui`, and a
 warning if git isn't installed.
 
-Known gaps: the exe isn't code-signed (SmartScreen warning), the repo has
+Known gaps: the exe isn't code-signed (SmartScreen warning), the macOS
+binaries aren't signed or notarised (Gatekeeper; see the install docs), the repo has
 no LICENSE file yet, and the first GUI start needs internet (uv downloads
 Python and NiceGUI).
 
 ## Status and open work
 
 Not verified yet: CI and the release workflow have never run on GitHub, so
-the Windows build is untested. macOS isn't built by CI for now (the
-macOS code paths in `platform.cpp` stay, but nothing checks them).
+the Windows build is untested. macOS was built and tested on one Apple
+Silicon Mac; there's no Intel build.
 
 Open work:
 
@@ -1320,4 +1326,4 @@ Open work:
 - A net filter on the schematic tab.
 - Fab and courtyard layers.
 - Pour outlines.
-- Linux packages; macOS support (CI and packages) if it's wanted again.
+- Linux packages; signing and notarising the macOS binaries.
