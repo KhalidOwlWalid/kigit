@@ -195,7 +195,7 @@ Headers live in `include/<dir>/`, and their sources in `src/<dir>/` with the sam
 The building blocks with no KiCad knowledge.
 
 - **`sexpr`**: the s-expression parser. `sexpr::parse(text)` returns a `Node` tree, with each list's `span` (where it starts and ends in the text).
-- **`platform`**: everything that differs between Windows and Linux: running programs, finding them on PATH, opening a browser, home and state folders.
+- **`platform`**: everything that differs between Windows, Linux and macOS: running programs, finding them on PATH, opening a browser, home and state folders, the system's keyring.
 - **`log`**: the session log (spdlog), one file per run.
 
 ### `git/`
@@ -264,7 +264,7 @@ These are worth keeping when you change things.
 
 - **The core doesn't draw, and the viewer doesn't parse.** All drawing is in `resources/*.js`; all KiCad file reading is in C++. They only share JSON.
 - **The parser knows nothing about KiCad.** `sexpr` returns lists and atoms. Meaning (what a `segment` is) belongs in `pcb/` and `sch/`.
-- **OS-specific code lives in `utils/platform` only.** Everything else is plain C++ and builds the same on Windows and Linux.
+- **OS-specific code lives in `utils/platform` only.** Everything else is plain C++ and builds the same on Windows, Linux and macOS.
 - **git is only used through `git/`.** Nothing else runs git.
 - **Schematics are read through a `FileReader`.** That keeps the loader independent of where the files come from.
 - **stdout stays clean.** With `-o -` the page or JSON goes to stdout, so messages go to stderr or the log.
@@ -275,7 +275,7 @@ These are worth keeping when you change things.
 
 - **CMake** builds `kigit_core` (a static library with everything except the command line) and the `kigit` executable. Tests link `kigit_core` directly.
 - **Libraries** are git submodules in `submodules/`: nlohmann_json (JSON), spdlog (logging), doctest (tests).
-- **CI** (GitHub Actions) builds and tests on Windows (MSVC) and Linux (GCC) on every push. Tagged releases build the Windows installer, the Windows zip and the Linux tarball.
+- **CI** (GitHub Actions) builds and tests on Windows (MSVC), Linux (GCC) and macOS (Apple Silicon) on every push. Tagged releases build the Windows installer, the Windows zip, the Linux tarball and the macOS arm64 tarball.
 
 ## Where to start
 

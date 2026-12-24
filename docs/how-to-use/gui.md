@@ -6,7 +6,7 @@ kigit gui ~/path/to/board  # or any folder
 kigit gui --port 9000      # on a port of your choice
 ```
 
-The GUI opens in your web browser, on Windows and Linux alike. `kigit gui --native` opens it in its own window instead (Edge WebView2 on Windows); if a window can't be opened, it says why and uses the browser. It only listens on 127.0.0.1, so it isn't reachable from the network.
+The GUI opens in your web browser, on Windows, Linux and macOS alike. `kigit gui --native` opens it in its own window instead (Edge WebView2 on Windows; pywebview isn't installed on macOS, so there it falls back to the browser and says why); if a window can't be opened, it says why and uses the browser. It only listens on 127.0.0.1, so it isn't reachable from the network.
 
 It serves on port 8765, or the next free one when another kigit GUI already has it, so you can run several at once (say, one per project); the address it uses is printed when it starts. `--port N` picks the port yourself, and stops with a message if it's taken. Panel widths and other display settings are remembered per port.
 
@@ -138,7 +138,7 @@ The :material-receipt-text: log button shows the session's log file and its late
   <figcaption>The log in its own tab, filtered to "compare".</figcaption>
 </figure>
 
-Logs are kept in the `log/` folder of kigit's [app folder](../app-folder.md): `%LOCALAPPDATA%\kigit\log` on Windows, `~/.local/state/kigit/log` on Linux.
+Logs are kept in the `log/` folder of kigit's [app folder](../app-folder.md): `%LOCALAPPDATA%\kigit\log` on Windows, `~/.local/state/kigit/log` on Linux, `~/Library/Application Support/kigit/log` on macOS.
 
 The file keeps every step (debug lines included), and every kigit call the GUI makes writes to the same file. The console the GUI was started from shows `info` and above. To change either, start it with `kigit gui --console-level warning` (or `debug`, `error`, `off`) and `--log-level`, or set `KIGIT_CONSOLE_LEVEL` / `KIGIT_LOG_LEVEL`. The levels are explained under [Command line: Levels](command-line.md#levels).
 
