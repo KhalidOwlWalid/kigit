@@ -480,8 +480,10 @@ def test_keyring_fix_steps() -> None:
     assert "SetEnvironmentVariable" in keyring_fix(off, system="win32")["command"]  # PowerShell, not a Unix shell
     page_text = (Path(__file__).parents[1] / "kigit_gui" / "bom_page.html").read_text(encoding="utf-8")
     assert "didn't take" in page_text  # a keyring that refused the key isn't shown as "kept in" it
-    ssh = keyring_fix({"keyring": False, "why": "no keyring answered: Cannot autolaunch D-Bus"})
+    ssh = keyring_fix({"keyring": False, "why": "no keyring answered: Cannot autolaunch D-Bus"}, system="linux")
     assert ssh["command"] == "" and "SSH" in ssh["steps"][0]
+    mac = keyring_fix({"keyring": False, "why": "no keychain answered: User canceled the operation"}, system="darwin")
+    assert mac["command"] == "" and "Keychain Access" in mac["steps"][0]
     assert keyring_fix({"keyring": True, "name": "x"}) == {}
     page = (Path(__file__).parents[1] / "kigit_gui" / "bom_page.html").read_text(encoding="utf-8")
     assert '<div id="keystore"></div>' in page and "data-copy=" in page and 'id="keycheck"' in page

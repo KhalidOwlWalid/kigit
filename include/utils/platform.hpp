@@ -60,9 +60,10 @@ std::optional<std::filesystem::path> find_program(const std::string& name);
 
 // The OS keyring, for secrets like API keys: encrypted by the OS with your
 // login (Linux: the Secret Service, GNOME Keyring or KWallet, through the
-// secret-tool program, secrets always on its stdin; Windows: Credential
-// Manager, encrypted with DPAPI). macOS isn't supported yet. Off with
-// KIGIT_KEYRING=off; KIGIT_SECRET_TOOL replaces secret-tool (tests).
+// secret-tool program; macOS: the Keychain, through /usr/bin/security,
+// secrets always on stdin; Windows: Credential Manager, encrypted with DPAPI).
+// Off with KIGIT_KEYRING=off; KIGIT_SECRET_TOOL replaces secret-tool /
+// security (tests).
 struct Keyring {
     bool available = false;
     std::string name; // "your login keyring (Secret Service)", ...
@@ -99,7 +100,8 @@ std::tm local_time(std::time_t t);
 std::filesystem::path home_dir();
 
 // Where apps keep their own data: ~/.local/state (Linux),
-// ~/Library/Application Support (macOS), %LOCALAPPDATA% (Windows).
+// ~/Library/Application Support (macOS), %LOCALAPPDATA% (Windows);
+// $XDG_STATE_HOME overrides the first two.
 std::filesystem::path state_dir();
 
 // A file's modification time as a time_t.

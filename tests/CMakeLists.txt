@@ -35,7 +35,11 @@ add_dependencies(kigit_tests kigit) # the CLI tests run the real binary
 
 # One ctest entry per TEST_CASE.
 include(${KIGIT_SUBMODULES}/doctest/scripts/cmake/doctest.cmake)
-doctest_discover_tests(kigit_tests PROPERTIES LABELS unit)
+if(APPLE)
+  # Keep the tests' session logs out of the real app folder.
+  set(_apple_test_env ENVIRONMENT "KIGIT_LOG_DIR=${CMAKE_BINARY_DIR}/test-logs")
+endif()
+doctest_discover_tests(kigit_tests PROPERTIES LABELS unit ${_apple_test_env})
 
 # The GUI tests (pytest, simulated user) against the same fixture repo.
 find_program(UV_EXECUTABLE uv)

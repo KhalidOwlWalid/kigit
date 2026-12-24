@@ -58,14 +58,15 @@ class _Formatter(logging.Formatter):
 
 def default_dir() -> Path:
     """Same rule as kigit (src/utils/log.cpp + platform.cpp): $KIGIT_LOG_DIR, else the
-    app data folder: %LOCALAPPDATA% (Windows), ~/Library/Application Support
-    (macOS), $XDG_STATE_HOME or ~/.local/state (Linux); then kigit/log."""
+    app data folder: %LOCALAPPDATA% (Windows), $XDG_STATE_HOME or
+    ~/Library/Application Support (macOS), $XDG_STATE_HOME or ~/.local/state
+    (Linux); then kigit/log."""
     if os.environ.get("KIGIT_LOG_DIR"):
         return Path(os.environ["KIGIT_LOG_DIR"]).expanduser()
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
+        base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / "Library" / "Application Support")
     else:
         base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return base / "kigit" / "log"
