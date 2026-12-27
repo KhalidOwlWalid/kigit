@@ -40,7 +40,7 @@ Type a folder or press **Browse** (folders holding KiCad files are marked). kigi
 
 ## 2. Pick commits
 
-All commits are listed, newest first, tagged **PCB** / **SCH** when they changed the board or schematic. The top entry is your working tree: HEAD plus any uncommitted changes. Hover a message to read all of it, or turn on **Wrap messages** (above the list) to show long messages on several lines; the date then sits under the commit hash. The setting is remembered.
+Commits from all branches are listed, newest first, tagged **PCB** / **SCH** when they changed the open board or its schematic (grey when they only changed another board in the project). The top entry is your working tree: HEAD plus any uncommitted changes. Hover a message to read all of it, or turn on **Wrap messages** (above the list) to show long messages on several lines; the date then sits under the commit hash. The setting is remembered.
 
 What you pick decides what you can do:
 
@@ -50,8 +50,25 @@ What you pick decides what you can do:
 | One commit | **Review** | The commit against the one before it, with a [review](reviews.md) panel |
 | One to four commits | **3D** | Their boards in [3D](3d-view.md), side by side |
 
-- **Filter commits:** how many to list, a date range, and "only commits that changed the board or schematic". If the project folder was renamed or moved, its history is followed through the old folders too.
+- **Filter commits:** how many to list, a date range, **Branches**, and "only commits that changed a board or schematic". If the project folder was renamed or moved, its history is followed through the old folders too.
+- **Branches:** the **Branches** box picks which branches to list: **All branches** (the default), **Current branch**, or any of the project's branches (local or remote), several at once. The choice is remembered for that project. If a branch you picked is gone, kigit says so and shows the ones left (or all branches).
 - **Diff commits manually:** type any two revisions git understands (hash, `HEAD~3`, branch, tag, or `LOCAL`), for when the commit you want isn't in the list.
+
+### The branch graph
+
+The first column of the list draws the branches as coloured lanes, so forks and merges are easy to follow. Your working tree is the grey line and HEAD is ringed. Branch, remote and tag names sit as chips by the commit message; a remote is shown with its local branch (`main | origin`).
+
+Right-click a commit and choose **Compare with where it left origin/main** (the default branch's name) to compare it with the commit where it forked off the default branch. If the commit is already on that branch, kigit says so.
+
+Two picked commits are compared older first, in list order.
+
+### Compare another board
+
+If your repository holds several boards, the bar above the viewer picks which board each side compares. Each side has a picker of the boards in that revision, with their status (`same`, `changed`, `added`, `removed`); type to filter the list. **Reset** puts both sides back on the open board.
+
+If the open board is identical in both commits, an amber line says so and how many other boards changed.
+
+Reviews and pins are for the open board only: notes store a commit and a name, not a board path. The 3D dock and the 3D diff follow the board you pick.
 
 ## 3. Compare
 

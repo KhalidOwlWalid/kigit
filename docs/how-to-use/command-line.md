@@ -7,9 +7,12 @@ kigit                      # HEAD vs the working tree
 kigit HEAD~3               # HEAD~3 vs the working tree
 kigit c46da63..HEAD        # two commits
 kigit v1.0 v1.1 board.kicad_pcb
+kigit main:board.kicad_pcb lab:study/run1/board.kicad_pcb   # the exact boards
 ```
 
 If you give the newer revision first, kigit swaps them so "added" always means "added in the newer revision".
+
+In a repository with several boards, `REV:PATH` names the exact board file on that side (also `LOCAL:PATH` for the working tree). PATH is relative to the git root, with forward slashes and no `..` parts. It goes with two separate revisions or `--3d`, not `OLD..NEW`.
 
 ## Choosing the project
 
@@ -78,9 +81,17 @@ What the GUI uses, if you want to build on it:
 
 ```sh
 kigit --projects [--depth N]    # KiCad projects in the folder and below, as JSON
-kigit --log [--max N] [--since DATE] [--until DATE] [--kicad-only]
-                                # commits (+ uncommitted changes), as JSON
-kigit --3d [REV] -o board.glb  # the board at REV (default: working tree) in 3D,
+kigit --log [--all | --branch REF ...] [--max N] [--since DATE] [--until DATE] [--kicad-only]
+                                # commits (+ uncommitted changes), as JSON: HEAD's,
+                                # or every branch and tag (--all), or only the
+                                # branches and tags named (--branch, repeatable)
+kigit --merge-base A B          # the common ancestor of two revisions, as JSON
+                                # (empty if they share no history)
+kigit --boards OLD NEW          # the boards in either revision, as JSON
+                                # ({path, old, new, status}; LOCAL for the
+                                # working tree, untracked boards too)
+kigit --3d [REV] -o board.glb  # the board at REV (default: working tree;
+                                # REV:PATH picks the exact board) in 3D,
                                 # made by kicad-cli (KiCad 8+); prints the path
 kigit --3d --disk BOARD.kicad_pcb -o board.glb
                                 # the same for a board file on disk, no git
@@ -90,6 +101,8 @@ kigit --rewritten HASH...       # still on a branch? if not, commits with the sa
 kigit -n -o - A..B              # the viewer page on stdout
 kigit -n --json -o - A..B       # the data on stdout
 ```
+
+In `--log`'s JSON each commit has `parent` (its first parent), `parents` (all of them), `graph` (its parents after path filtering, for drawing the graph) and `refs` (the branches, remote branches and tags on it). Each commit and `local` have `pcb` and `sch` when they changed the open board or its schematic, and `other_pcb` and `other_sch` when they changed another board or schematic in the project's folder. The top level has `branches` (local branches, remote branches and tags, each with `name`, `full`, `kind`, `hash` and `current`) and `default_branch` (origin's `HEAD`, else origin's `main` or `master`, else local `main` or `master`, else the current branch, else empty).
 
 ## Logs
 
