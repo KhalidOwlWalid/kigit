@@ -172,12 +172,25 @@ body.stats-on #hint { display: none; }
 #tip .sub { color: var(--muted); } #tip .lib { color: var(--faint); word-break: break-all; }
 #loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--muted); }
 #loading.err { color: var(--rem); }
-@media (max-width: 860px) { #info { max-width: calc(100% - 24px); } #tools { top: auto; bottom: 52px; right: 12px; max-width: none; }
-  #hint { display: none; } }
+#foot { display: contents; }
+/* Narrow (a phone): title on top, everything else stacked at the bottom, so
+   however long a panel gets, it can't cover another. */
+@media (max-width: 860px) {
+  #info { max-width: calc(100% - 24px); }
+  #foot { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; flex-direction: column;
+    align-items: center; gap: 8px; max-height: calc(100% - 24px); pointer-events: none; }
+  #foot .bar { position: static; max-width: 100%; pointer-events: auto; }
+  #foot > * { flex: none; }
+  #foot #stats { flex: 0 1 auto; min-height: 0; overflow: auto; }
+  #tools { justify-content: center; }
+  #tools .sep, #foot #hint { display: none; }
+}
+@media (pointer: coarse) { #tools button { min-height: 40px; } }  /* fingers */
 </style>
 </head>
 <body>
 <div id="info" class="bar"><b>3D diff<span class="beta">beta</span></b><span>%%TITLE%%</span><div id="legend"></div></div>
+<div id="foot">
 <div id="tools" class="bar">
   <button data-view="top" title="Look at the top (T)">Top</button>
   <button data-view="bottom" title="Look at the bottom (B)">Bottom</button>
@@ -199,6 +212,7 @@ body.stats-on #hint { display: none; }
   <table id="statsTable"></table>
   <div class="note">Drag or zoom for a few seconds, then read p50 / p95. S hides this.</div>
 </div>
+</div>
 <div id="tip"></div>
 <div id="loading">Loading the boards...</div>
 <script type="module">
@@ -211,7 +225,8 @@ const COLORS = { add: 0x3fb950, rem: 0xf85149, chg: 0xe8b84d, mov: 0x58a6ff, old
 
 // ------------------------------------------------------------ the graphics chip
 // What the browser draws with: a dedicated GPU, built-in graphics (laptops:
-// may lag on big boards), or none (the CPU draws everything: slow).
+// may lag on big boards), or none (the CPU draws everything: slow). Safari,
+// and every iPhone browser, says only "Apple GPU": as good as "Apple M1".
 const probe = document.createElement("canvas").getContext("webgl2") || document.createElement("canvas").getContext("webgl");
 let chip = "", tier = "good";
 if (!probe) { tier = "bad"; chip = "no WebGL"; }
@@ -220,8 +235,8 @@ else {
   chip = (ext ? probe.getParameter(ext.UNMASKED_RENDERER_WEBGL) : probe.getParameter(probe.RENDERER)) || "";
   const c = chip.toLowerCase();
   if (/swiftshader|llvmpipe|softpipe|software|basic render|lavapipe/.test(c)) tier = "bad";
-  else if (/nvidia|geforce|quadro|rtx|gtx|radeon rx|radeon pro|arc a\\d|apple m\\d/.test(c)) tier = "good";
-  else if (/intel|uhd|iris|hd graphics|radeon\\(tm\\)|radeon graphics|vega \\d+ graphics|mali|adreno|powervr|apple gpu/.test(c)) tier = "meh";
+  else if (/nvidia|geforce|quadro|rtx|gtx|radeon rx|radeon pro|arc a\\d|apple m\\d|apple gpu/.test(c)) tier = "good";
+  else if (/intel|uhd|iris|hd graphics|radeon\\(tm\\)|radeon graphics|vega \\d+ graphics|mali|adreno|powervr/.test(c)) tier = "meh";
 }
 // "ANGLE (Vendor, Renderer, API)": the renderer is what people know it by.
 let short = chip;
@@ -230,8 +245,10 @@ if (angle) { const parts = angle[1].split(/, (?![^(]*\\))/); short = (parts[1] |
 short = short.slice(0, 90);
 const gpu = document.getElementById("gpu");
 gpu.className = "bar " + tier;
+// Phones and tablets have no other GPU to switch to.
+const advice = /mali|adreno|powervr/i.test(chip) ? "" : ". If your laptop also has a dedicated GPU, set your browser to use it (Windows: Settings → Display → Graphics → High performance)";
 gpu.textContent = tier === "good" ? `✓ Graphics: ${short}`
-  : tier === "meh" ? `⚠ Built-in graphics (${short}): fine for most boards, big ones may lag. If your laptop also has a dedicated GPU, set your browser to use it (Windows: Settings → Display → Graphics → High performance)`
+  : tier === "meh" ? `⚠ Built-in graphics (${short}): fine for most boards, big ones may lag${advice}`
   : `⚠ No graphics chip in use (${short || "unknown"}): your CPU draws all of this, so it'll be slow`;
 window.kigit3dDiffGpu = { chip, tier };
 

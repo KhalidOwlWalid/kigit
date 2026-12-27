@@ -28,3 +28,17 @@ def test_page_has_hover_and_stats() -> None:
     page = board3d_diff.page(board3d_diff.Job("t", "new.glb", "old.glb", "d.json"))
     assert 'id="tip"' in page and "kigit3dPick" in page  # hovering a part
     assert "statsTable" in page and "UNMASKED_RENDERER_WEBGL" in page
+
+
+def test_bottom_panels_stack_on_phones() -> None:
+    page = board3d_diff.page(board3d_diff.Job("t", "new.glb", "old.glb", "d.json"))
+    # On a phone the graphics note used to cover the buttons: these must share
+    # the one stacked container.
+    foot = page[page.index('<div id="foot">'):page.index('<div id="tip">')]
+    assert all(f'id="{i}"' in foot for i in ("tools", "gpu", "hint", "stats"))
+
+
+def test_apple_gpu_is_good() -> None:
+    page = board3d_diff.page(board3d_diff.Job("t", "new.glb", "old.glb", "d.json"))
+    good = re.search(r'else if \(/(.*?)/\.test\(c\)\) tier = "good"', page)
+    assert good and re.search(good[1], "apple gpu")  # all Safari says, on any Apple chip
