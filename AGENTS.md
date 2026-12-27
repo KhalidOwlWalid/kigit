@@ -1004,7 +1004,9 @@ at once. localStorage settings are per origin, so per port.
   and CM5), so no alignment is needed. GPU: `WEBGL_debug_renderer_info`'s
   renderer, classed good / built-in ("meh") / none (SwiftShader, llvmpipe,
   Basic Render); none or built-in drops the pixel ratio to 1 (none also
-  drops antialiasing). `window.kigit3dDiff` has the counts. Render
+  drops antialiasing). Safari and every iPhone browser say only "Apple
+  GPU": good. Under 860 px the bottom panels stack in `#foot` (`display:
+  contents` when wider), so they can't cover each other; put new ones in it. `window.kigit3dDiff` has the counts. Render
   stats (S, `?stats=1`): the 3D view's, copied in (`redraw` goes through
   `stats.draw()`), plus `diff` (`window.kigit3dDiffLoad`: changed parts,
   ghosts, strip meshes, load ms split into data / models / build).
