@@ -64,19 +64,41 @@ def load() -> list[Session]:
     return sorted(out, key=lambda s: s.opened, reverse=True)
 
 
-def _save(items: list[Session]) -> None:
+def _save(items: list[Session]) -> bool:
     try:
         p = path()
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".json.tmp")
         tmp.write_text(json.dumps([asdict(s) for s in items[:MAX]], indent=1), encoding="utf-8")
         tmp.replace(p)  # never half a file, even with two GUIs open
+        return True
     except OSError as e:
         logs.log.warning("couldn't save recent sessions: %s", e)
+        return False
 
 
 def _key(board: str) -> str:
     return str(Path(board).expanduser().resolve())
+
+
+def branches(board: str) -> list[str]:
+    """The last branch filter for this board."""
+    for s in load():
+        if _key(s.board) == _key(board):
+            value = s.extra.get("branches")
+            if value == ["current"] or (isinstance(value, list) and value and all(
+                    isinstance(v, str) and v.startswith(("refs/heads/", "refs/remotes/")) for v in value)):
+                return value
+    return ["all"]
+
+
+def set_branches(board: str, branches: list[str]) -> bool:
+    items = load()
+    for s in items:
+        if _key(s.board) == _key(board):
+            s.extra["branches"] = branches
+            return _save(items)
+    return False
 
 
 def opened(project_dir: str, board: str, name: str) -> None:

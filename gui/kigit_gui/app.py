@@ -35,7 +35,8 @@ from pathlib import Path
 
 from nicegui import app, background_tasks, ui
 
-from . import activity, buildtime, kigit, lightbox, logs, mentions, notices, owl, review, rewritten, sessions, shortcuts, threads
+from . import activity, buildtime, graph, kigit, lightbox, logs, mentions, notices, owl, review, rewritten, sessions
+from . import shortcuts, threads
 from .discussions import Discussions
 from .folder_picker import FolderPicker
 from .md_editor import Editors
@@ -47,20 +48,95 @@ from .review_panel import BRIDGE_JS, ReviewPanel, focus_script, project_key
 
 LOCAL = "LOCAL"
 SEARCH_DEPTH = 2
+BRANCH_CHOICES = {"all": "All branches", "current": "Current branch"}
+LANE_COLORS = ("#5898d4", "#efaa56", "#64cfaa", "#cb94ff", "#f57889", "#72d5ed", "#d5ce67", "#f19acd")
+MAX_LANES = 10
+WORK_COLOR = "#a1a9b4"
 
 # Generated pages are served from here. Commit-to-commit diffs never change,
 # so they're kept for the session; anything involving LOCAL is regenerated.
 CACHE = Path(tempfile.mkdtemp(prefix="kigit-gui-"))
 app.add_static_files("/diffs", str(CACHE))
 
+# The outer SVG fills the cell. The inner one's origin stays at the dot's height,
+# so only the straight sections stretch when messages wrap.
+GRAPH_CELL = r"""
+<q-td :props="props" class="kigit-graph">
+  <svg width="100%" height="100%" stroke-width="2" fill="none" aria-hidden="true">
+    <line v-for="s in props.row.graph.lines" :x1="s.x" :x2="s.x" :stroke="s.color"
+          :y1="s.top ? '0' : '50%'" :y2="s.top ? '50%' : '100%'" :transform="s.shift" stroke-linecap="square" />
+    <svg y="50%" overflow="visible">
+      <path v-for="p in props.row.graph.curves" :d="p.d" :stroke="p.color" />
+      <circle v-if="props.row.head" :cx="props.row.graph.x" r="6.5" :stroke="props.row.graph.color" />
+      <circle :cx="props.row.graph.x" r="4" :fill="props.row.hash === 'LOCAL' ? '#1d1d1d' : props.row.graph.color"
+              :stroke="props.row.hash === 'LOCAL' ? props.row.graph.color : 'none'" />
+    </svg>
+  </svg>
+  <q-tooltip v-if="props.row.graph.tip">{{ props.row.graph.tip }}</q-tooltip>
+</q-td>
+"""
+
+
+def graph_cell(row: graph.Row, lanes: int, index: int, head_index: int) -> dict:
+    def x(lane: int) -> int:
+        return 8 + lane * 12
+
+    lines, curves = [], []
+    for top, edges in ((True, row.top), (False, row.bottom)):
+        for a, b, color in edges:
+            if min(a, b) >= MAX_LANES:
+                continue
+            grey = color == 0 and (index < head_index or (index == head_index and top))
+            stroke = WORK_COLOR if grey else LANE_COLORS[color % len(LANE_COLORS)]
+            edge, middle = (x(a), x(b)) if top else (x(b), x(a))
+            dy = -12 if top else 12
+            shift = None
+            if a != b:
+                shift = f"translate(0,{dy})"
+                path = f"M{edge} {dy} C{edge} {dy // 2} {middle} {dy // 2} {middle} 0"
+                curves.append({"d": path, "color": stroke})
+            lines.append({"x": edge, "top": top, "shift": shift, "color": stroke})
+    return {"lane": row.lane, "x": x(row.lane), "lines": lines, "curves": curves,
+            "color": WORK_COLOR if index == 0 else LANE_COLORS[row.color % len(LANE_COLORS)],
+            "tip": f"{lanes} lanes (first {MAX_LANES} shown)" if lanes > MAX_LANES else ""}
+
+
+def ref_chips(refs: list[dict], current: str) -> list[dict]:
+    """Combine remote names with the matching local branch on this commit."""
+    local = {r["name"]: [] for r in refs if r["kind"] == "branch"}
+    chips = []
+    for r in refs:
+        name = r["name"]
+        if r["kind"] == "remote":
+            remote, _, branch = name.partition("/")
+            if branch in local:
+                local[branch].append(remote)
+                continue
+        chips.append({"label": name, "current": r["full"] == current, "kind": r["kind"]})
+    for chip in chips:
+        if chip["kind"] == "branch":
+            chip["label"] = " | ".join([chip["label"], *local[chip["label"]]])
+    return sorted(chips, key=lambda c: not c["current"])
+
+
 # Message column: one line (or wrapped, with "Wrap messages"), the whole
 # message on hover. It takes what the commit list's width leaves (the drawer
 # is a size container, see resize.py).
 MESSAGE_CELL = r"""
 <q-td :props="props" class="kigit-msg-td">
-  <div class="kigit-msg ellipsis" style="max-width: max(6rem, calc(100cqw - 19rem))">{{ props.row.subject }}</div>
-  <q-tooltip anchor="center right" self="center left" max-width="34rem"
-             class="bg-grey-10 text-body2" style="white-space: pre-wrap">{{ props.row.tip }}</q-tooltip>
+  <div class="kigit-msg" :style="{ '--lane': props.row.graph.color }">
+    <span v-for="chip in props.row.chips" class="kigit-ref" :class="{ current: chip.current }">
+      <q-icon v-if="chip.kind === 'tag'" name="sell" size="11px" />{{ chip.label }}
+      <q-tooltip>{{ chip.label }}</q-tooltip>
+    </span>
+    <span v-if="props.row.more.length" class="kigit-ref shrink-0">+{{ props.row.more.length }}
+      <q-tooltip style="white-space: pre-line">{{ props.row.more.join('\n') }}</q-tooltip>
+    </span>
+    <span class="kigit-subject" :class="{ 'text-grey-6': props.row.merge }">{{ props.row.subject }}
+      <q-tooltip anchor="center right" self="center left" max-width="34rem"
+                 class="bg-grey-10 text-body2" style="white-space: pre-wrap">{{ props.row.tip }}</q-tooltip>
+    </span>
+  </div>
 </q-td>
 """
 
@@ -73,10 +149,27 @@ COMMIT_CELL = r"""
 </q-td>
 """
 
+# The time is dropped in a narrow commit list (CSS below); the message's tooltip has it.
+DATE_CELL = r"""
+<q-td :props="props">{{ props.row.date.slice(0, 10) }}<span class="kigit-time">{{ props.row.date.slice(10) }}</span></q-td>
+"""
+
 TAGS_CELL = r"""
-<q-td :props="props">
-  <q-badge v-if="props.row.pcb" outline color="blue-4" label="PCB" class="q-mr-xs" />
-  <q-badge v-if="props.row.sch" outline color="green-4" label="SCH" class="q-mr-xs" />
+<q-td :props="props" class="kigit-tags">
+  <q-badge v-if="props.row.pcb" outline color="blue-4" label="PCB" class="q-mr-xs">
+    <q-tooltip>The open board changed</q-tooltip>
+  </q-badge>
+  <q-badge v-if="props.row.other_pcb && !props.row.pcb" outline color="grey-7" label="PCB"
+           class="q-mr-xs kigit-other">
+    <q-tooltip>Another board in this project changed, not the open one</q-tooltip>
+  </q-badge>
+  <q-badge v-if="props.row.sch" outline color="green-4" label="SCH" class="q-mr-xs">
+    <q-tooltip>The open board's schematic changed</q-tooltip>
+  </q-badge>
+  <q-badge v-if="props.row.other_sch && !props.row.sch" outline color="grey-7" label="SCH"
+           class="q-mr-xs kigit-other">
+    <q-tooltip>Another board's schematic changed, not the open one's</q-tooltip>
+  </q-badge>
   <q-icon v-if="props.row.reviewed" name="rate_review" color="amber-5" size="xs"><q-tooltip>Reviewed</q-tooltip></q-icon>
   <q-icon v-if="props.row.thread" :name="{open: 'priority_high', done: 'task_alt', accepted: 'verified'}[props.row.thread]"
     :color="{open: 'red-4', done: 'amber-5', accepted: 'green-5'}[props.row.thread]" size="xs">
@@ -106,20 +199,29 @@ def page_name(project: str, old: str, new: str) -> str:
 MAX_3D = 4  # boards side by side in the 3D view
 
 
-def board3d_name(board: str, rev: str) -> str:
+def split_rev(rev: str) -> tuple[str, str]:
+    """A git revision and its optional repo-relative board path."""
+    if not rev.startswith(kigit.DISK) and rev.endswith(".kicad_pcb") and ":" in rev:
+        name, _, path = rev.rpartition(":")  # a reflog date can contain colons
+        return name, path
+    return rev, ""
+
+
+def board3d_name(board: str, rev: str, repo: str = "") -> str:
     """The cached 3D model's file name. A commit never changes; the working
     tree is named by the board file's time and size, so an edit makes a new
     one. Other names (HEAD~1, a branch) can move, so they're never reused."""
     if rev.startswith(kigit.DISK):  # a board file on disk: like the working tree, by its time and size
         board, rev = rev[len(kigit.DISK):], LOCAL
-    if rev != LOCAL and not is_hash(rev):
+    name, path = split_rev(rev)
+    if name != LOCAL and not is_hash(name):
         rev = f"{rev}|{time.time_ns()}"
-    if rev == LOCAL:
+    if name == LOCAL:
         try:
-            st = Path(board).stat()
-            rev = f"{LOCAL}|{st.st_mtime_ns}|{st.st_size}"
+            st = (Path(repo) / path if path else Path(board)).stat()
+            rev = f"{rev}|{st.st_mtime_ns}|{st.st_size}"
         except OSError:
-            rev = f"{LOCAL}|{time.time()}"
+            rev = f"{rev}|{time.time_ns()}"
     return hashlib.sha1(f"{board}|{rev}".encode()).hexdigest()[:12] + ".glb"
 
 
@@ -131,7 +233,11 @@ def short_rev(rev: str) -> str:
     if rev.startswith(kigit.DISK):  # a board on disk (Compare folders): its folder's name
         board = Path(rev[len(kigit.DISK):])
         return board.parent.name or board.name
-    return rev[:7] if len(rev) == 40 else rev
+    name, path = split_rev(rev)
+    label = name[:7] if is_hash(name) else name
+    if path:
+        label += " · " + "/".join(path.removesuffix(".kicad_pcb").split("/")[-2:])
+    return label
 
 
 def notify(message: str, type: str = "info", notice: bool = True, **kwargs) -> None:
@@ -328,7 +434,7 @@ def build(start_folder: str):
     ui.dark_mode(True)
     ui.query(".nicegui-content").classes("p-0 gap-0")
     # disk_board: a project opened from a folder without git (its board), for the BOM and Compare folders.
-    state: dict = {"board": None, "history": None, "strays": [], "disk_board": None}
+    state: dict = {"board": None, "history": None, "strays": [], "disk_board": None, "view": None}
     resizer = Resizer()
     panels = Panels()
     owl.add()  # (off unless you find its door)
@@ -347,6 +453,11 @@ def build(start_folder: str):
         ui.button("Browse", icon="folder_open", on_click=lambda: browse()).props("flat dense")
         ui.button("Open", on_click=lambda: open_folder(folder_input.value)).props("flat dense").mark("open-button")
         status = ui.label("").classes("text-sm text-gray-400 ml-auto truncate")
+        with status:
+            ui.tooltip("").bind_text_from(status)
+        with ui.badge("!", color="amber-8").props("rounded") as board_status:
+            board_status_tip = ui.tooltip("")
+        board_status.set_visibility(False)
         dock_btn = ui.button("3D", icon="view_in_ar", on_click=lambda: dock_toggle()).props("flat dense").tooltip(
             "Show the board in 3D beside the comparison (New, Old or both)").mark("dock-button")
         dock_btn.set_visibility(False)
@@ -402,9 +513,12 @@ def build(start_folder: str):
                 "text-xs text-gray-400")
             with ui.row().classes("w-full gap-2 items-center no-wrap"):
                 compare_btn = ui.button("Compare", on_click=lambda: compare()).props("unelevated dense color=amber-8").mark("compare-button")
+                with compare_btn, ui.badge("!", color="amber-8").props("floating rounded").mark("board-warning") as board_badge:
+                    board_tip = ui.tooltip("")
+                board_badge.set_visibility(False)
                 review_btn = ui.button("Review", icon="rate_review", on_click=lambda: review_commit()).props(
                     "unelevated dense color=blue-grey-8").tooltip(
-                    "Compare this commit with the one before it and write down why it changed").mark("review-button")
+                    "Compare this commit with its first parent and write down why it changed").mark("review-button")
                 view3d_btn = ui.button("3D", icon="view_in_ar", on_click=lambda: view_3d()).props(
                     "unelevated dense color=blue-grey-8").tooltip(
                     "See this commit's board in 3D, as KiCad draws it (made by kicad-cli)").mark("view3d-button")
@@ -441,8 +555,22 @@ def build(start_folder: str):
             # Which commits to list. Find re-asks kigit, so "board/schematic only"
             # searches the whole history, not just the commits already shown.
             with ui.expansion("Filter commits", icon="filter_list", value=True).props(
-                    "dense dense-toggle header-class=text-xs").classes("w-full bg-[#1c2128] rounded"):
+                    "dense dense-toggle header-class=text-xs").classes("w-full bg-[#1c2128] rounded") as filters:
+                with filters.add_slot("header"):
+                    ui.icon("filter_list", size="sm").classes("mr-8")
+                    ui.label("Filter commits").classes("self-center")
+                    with ui.badge("!", color="amber-8").props("rounded").classes("ml-2 self-center") as filter_badge:
+                        filter_tip = ui.tooltip("")
+                    filter_badge.set_visibility(False)
+                    ui.space()
                 with ui.column().classes("w-full gap-2 p-2"):
+                    branches = ui.select(BRANCH_CHOICES, label="Branches", value=["all"], multiple=True,
+                                         clearable=True).props("dense dark outlined use-chips").classes(
+                        "w-full").mark("branch-filter")
+                    with branches.add_slot("append"):
+                        with ui.badge("!", color="amber-8").props("rounded").mark("branch-warning") as branch_badge:
+                            branch_tip = ui.tooltip("")
+                        branch_badge.set_visibility(False)
                     with ui.row().classes("w-full gap-2 items-center no-wrap"):
                         limit = ui.select({100: "Last 100", 200: "Last 200", 500: "Last 500", 1000: "Last 1000",
                                            0: "All commits"}, value=200).props("dense dark outlined").classes(
@@ -450,7 +578,7 @@ def build(start_folder: str):
                         since = date_input("Since")
                         until = date_input("Until")
                     with ui.row().classes("w-full gap-2 items-center no-wrap"):
-                        only = ui.checkbox("Only commits that changed the board or schematic").props(
+                        only = ui.checkbox("Only commits that changed a board or schematic").props(
                             "dense dark").classes("text-xs")
                         ui.space()
                         ui.button("Find", icon="search", on_click=lambda: find()).props(
@@ -469,6 +597,7 @@ def build(start_folder: str):
             stray_bar.mark("stray-bar")
             stray_bar.set_visibility(False)
             columns = [
+                {"name": "graph", "label": "", "field": "graph", "headerClasses": "kigit-graph"},
                 {"name": "short", "label": "Commit", "field": "short", "align": "left"},
                 {"name": "tags", "label": "", "field": "tags", "align": "left"},
                 {"name": "date", "label": "Date", "field": "date", "align": "left"},
@@ -481,13 +610,19 @@ def build(start_folder: str):
                                  on_select=lambda e: on_select()).props(
                     "dense flat dark virtual-scroll hide-bottom :rows-per-page-options=[0]").classes(
                     "w-full h-[calc(100vh-250px)]")
+            table.add_slot("body-cell-graph", GRAPH_CELL)
             table.add_slot("body-cell-subject", MESSAGE_CELL)
             table.add_slot("body-cell-short", COMMIT_CELL)
             table.add_slot("body-cell-tags", TAGS_CELL)
+            table.add_slot("body-cell-date", DATE_CELL)
             # Right-click a commit: copy its review's link or path, or its hash.
             # The menu opens on the table's box; rowContextmenu says which row
             # (none: the header, so everything is off).
             with table_box, ui.context_menu().mark("commit-menu"):
+                # (A label inside: a menu item's own text can't be changed once it's drawn.)
+                with ui.menu_item(on_click=lambda: compare_with_base()).mark("menu-merge-base") as menu_merge_base:
+                    with ui.item_section():
+                        merge_base_text = ui.label("").mark("menu-merge-base-text")
                 menu_review_link = ui.menu_item("Copy review link", on_click=lambda: copy_review("link")).mark(
                     "menu-review-link")
                 menu_review_path = ui.menu_item("Copy review file path", on_click=lambda: copy_review("path")).mark(
@@ -500,10 +635,25 @@ def build(start_folder: str):
     ui.add_head_html("""<style>
 .kigit-date { display: none; }
 .kigit-wrap .kigit-date { display: block; }
+.q-table .kigit-graph { position: relative; padding: 0 !important; border: 0 !important;
+  width: var(--graph-width); min-width: var(--graph-width); }
+.kigit-graph > svg { position: absolute; inset: 0; overflow: hidden; }
+.kigit-graph > svg > svg { overflow: visible; }
+.kigit-msg { display: flex; align-items: center; gap: 3px;
+  max-width: max(6rem, calc(100cqw - 19rem - var(--graph-width))); }
+@container (max-width: 36rem) {
+  .q-table td.kigit-tags { width: 1%; white-space: normal; }
+  .kigit-time { display: none; }
+}
+.kigit-ref { color: var(--lane); border: 1px solid var(--lane); border-radius: 4px;
+  padding: 0 3px; font-size: 11px; line-height: 16px; }
+.kigit-ref.current { background: var(--lane); color: #101419; flex-shrink: 0; max-width: 70%; }
+.kigit-ref, .kigit-subject { overflow: hidden; text-overflow: ellipsis; }
+.kigit-subject { flex: 1 1 2rem; min-width: 2rem; }
 /* The message column takes what the others leave, and wraps within it. */
 .kigit-wrap td.kigit-msg-td { width: 100%; white-space: normal; }
-.kigit-wrap .kigit-msg { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere;
-  max-width: none !important; }
+.kigit-wrap .kigit-msg { display: block; white-space: normal; overflow-wrap: anywhere; max-width: none; }
+.kigit-wrap .kigit-ref { display: inline-block; max-width: 100%; margin-right: 3px; vertical-align: middle; }
 .kigit-wrap tbody td { vertical-align: top; }
 </style>""")
     ui.add_body_html("""<script>
@@ -529,14 +679,52 @@ def build(start_folder: str):
         ui.run_javascript(f'try {{ localStorage.setItem("kigit.wrapMessages", "{1 if on else 0}") }} catch {{}}')
     resizer.add(commits_drawer, "left", "commits", 480)
 
+    def default_branch_name() -> str:
+        """The default branch's short name (origin/main, main, ...), or ""."""
+        h = state.get("history")
+        full = h.default_branch if h else ""
+        for prefix in ("refs/heads/", "refs/remotes/"):
+            if full.startswith(prefix):
+                return full[len(prefix):]
+        return full
+
     def commit_menu(args) -> None:
         """A commit was right-clicked: which menu items apply to it."""
         row = args[1] if isinstance(args, list) and len(args) > 1 and isinstance(args[1], dict) else None
         state["menu_row"] = row
         reviewed = bool(row and row.get("reviewed"))
+        branch = default_branch_name()
+        merge_base_text.text = f"Compare with where it left {branch or 'the default branch'}"
+        menu_merge_base.set_enabled(bool(row) and row.get("hash") != LOCAL and bool(branch))
         menu_review_link.set_enabled(reviewed)
         menu_review_path.set_enabled(reviewed)
         menu_hash.set_enabled(bool(row) and row.get("hash") != LOCAL)
+
+    async def compare_with_base() -> None:
+        """Compares the right-clicked commit with where its branch left the default branch."""
+        row = state.get("menu_row")
+        board = state["board"]
+        branch = default_branch_name()
+        if not row or not board or not branch or row.get("hash") == LOCAL:
+            return
+        full = state["history"].default_branch
+        view = state["view"]  # nothing to cancel yet: there may be nothing to compare
+        try:
+            base = await kigit.merge_base(board, full, row["hash"])
+        except kigit.KigitError as e:
+            if view is state["view"]:
+                notify(str(e), type="negative", multi_line=True, close_button=True)
+            return
+        if view is not state["view"]:
+            return
+        short = row.get("short") or short_rev(row["hash"])
+        if not base:
+            notify(f"{short} and {branch} share no history", type="warning")
+            return
+        if base == row["hash"]:
+            notify(f"{short} is already in {branch}", type="info")
+            return
+        await run_diff(base, row["hash"], compare_btn)
 
     def copy_review(what: str) -> None:
         row = state.get("menu_row")
@@ -627,9 +815,13 @@ document.addEventListener("keydown", (e) => {
     # ---------------------------------------------------------------- viewer
     # The comparison, and the 3D dock beside it (its width: --kigit-dock-w,
     # dragged by the grip, remembered in the browser).
-    with ui.element("div").classes("kigit-split w-full h-[calc(100vh-52px)] flex no-wrap") as split:
-        with ui.element("div").classes("kigit-main h-full flex-1 min-w-0 min-h-0 relative"):
-            frame = ui.element("iframe").classes("w-full h-full border-0 bg-[#0f1115]").mark("viewer")
+    with ui.element("div").classes("kigit-split w-full h-[calc(100vh-57px)] flex no-wrap") as split:
+        with ui.element("div").classes("kigit-main h-full flex-1 min-w-0 min-h-0 relative flex flex-col no-wrap"):
+            board_bar = ui.column().classes(
+                "w-full shrink-0 gap-1 px-2 py-1 bg-[#161a20] border-b border-[#29303a] text-xs"
+            ).style("container-type: inline-size").mark("board-bar")
+            board_bar.set_visibility(False)
+            frame = ui.element("iframe").classes("w-full flex-1 min-h-0 border-0 bg-[#0f1115]").mark("viewer")
             frame.set_visibility(False)
             with ui.column().classes("absolute inset-0 items-center justify-center gap-2") as placeholder:
                 placeholder_icon = ui.icon("folder_open").classes("text-5xl text-gray-600")
@@ -693,6 +885,16 @@ document.addEventListener("keydown", (e) => {
         dock.set_visibility(False)
         dock_grip.set_visibility(False)
     ui.add_head_html("""<style>
+.kigit-board.q-field--dense .q-field__control, .kigit-board.q-field--dense .q-field__marginal {
+  height: 30px; min-height: 30px; }
+.kigit-board.q-field--dense .q-field__native { min-height: 30px; padding: 0; }
+.kigit-board .q-field__control { padding: 0 6px; }
+.kigit-board .q-field__append { padding-left: 2px; }
+.kigit-board input { direction: rtl; text-align: left; text-overflow: ellipsis; }
+.kigit-board input:focus { direction: ltr; }
+@container (max-width: 32rem) {
+  .kigit-side { flex-direction: column; align-items: stretch; gap: 0; }
+}
 .kigit-dock { width: var(--kigit-dock-w, clamp(320px, 40%, 900px)); flex: none; }
 .kigit-dock-grip { width: 5px; flex: none; cursor: col-resize; background: #29303a; }
 /* Docked below: the comparison keeps the full width. */
@@ -783,10 +985,15 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
 </script>""")
 
     # ---------------------------------------------------------------- review
+    def other_board() -> bool:
+        """A board other than the open one is on screen: anchors, which have
+        no board path, aren't about it."""
+        return any(split_rev(r)[1] for r in state.get("pair") or ())
+
     def focus_if_shown(anchor) -> bool:
         """Shows an anchor in the comparison on screen; False if there's none
         (the viewer says if it isn't in that comparison)."""
-        if not frame.visible or "/diffs/" not in (frame.props.get("src") or ""):
+        if other_board() or not frame.visible or "/diffs/" not in (frame.props.get("src") or ""):
             return False
         ui.run_javascript(focus_script(frame.id, anchor))
         return True
@@ -800,6 +1007,9 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
     def focus(anchor) -> None:
         if not frame.visible:
             notify("Open the comparison first", type="warning")
+            return
+        if other_board():
+            notify("That's about the open board: press Reset above the viewer first", type="warning")
             return
         ui.run_javascript(focus_script(frame.id, anchor))
 
@@ -903,7 +1113,10 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         h = state["history"]
         if not (h and state["board"]):
             return
-        state["strays"] = await rewritten.find(Path(state["board"]).parent, {c.hash for c in h.commits})
+        strays = await rewritten.find(Path(state["board"]).parent, {c.hash for c in h.commits})
+        if h is not state["history"]:
+            return  # another project, or a newer list, by now
+        state["strays"] = strays
         n = len(state["strays"])
         stray_bar.set_visibility(n > 0)
         stray_label.text = (f"{n} review{'s are' if n > 1 else ' is'} of commits on no branch any more "
@@ -977,6 +1190,8 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         ui.navigate.to(f"/reviews-doc/{project_key(Path(state['board']).parent)}", new_tab=True)
     ui.add_body_html(BRIDGE_JS)
     def on_pinned(e) -> None:
+        if other_board():
+            return
         panel.set_pinned(review.Anchor.from_dict(e.args))
         notes.set_pinned()
     ui.on("kigit_pinned", on_pinned)
@@ -1007,6 +1222,10 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         """Forgets the open project: its commits, discussions, notes count,
         reviews of rewritten commits and activity."""
         state["board"] = state["history"] = state["disk_board"] = None
+        state["search"] = None
+        state["branches"] = ["all"]
+        branches.set_options(BRANCH_CHOICES, value=["all"])
+        branch_warning("")
         state["strays"] = []
         disc.set_project(None)
         activity.use(None, "")
@@ -1026,7 +1245,10 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         landing page instead of a complaint. prefer: the board to take when
         there are several. Returns whether a project's history was loaded."""
         folder = str(Path(folder or ".").expanduser())
+        if state.get("pair"):
+            show_message("folder_open", "Opening project...")
         clear_project()
+        view = start_view()
         if startup and not Path(folder).is_dir():
             show_landing()
             return False
@@ -1040,10 +1262,14 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         try:
             found = await kigit.projects(folder, SEARCH_DEPTH)
         except kigit.KigitError as e:
+            if view is not state["view"]:
+                return False
             status.text = ""
             show_message("error_outline", "Couldn't search this folder.", str(e), "text-red-400")
             return False
 
+        if view is not state["view"]:
+            return False
         boards = [p for p in found if p.pcb]
         if startup and not boards:  # nothing to open here (no project, or none with a board)
             status.text = ""
@@ -1069,6 +1295,8 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         logs.log.info("found %d KiCad project(s): %s", len(found), ", ".join(f"{p.name} ({p.dir})" for p in found))
         chosen = [b for b in boards if prefer and Path(b.board).resolve() == Path(prefer).resolve()]
         project = chosen[0] if chosen else boards[0] if len(boards) == 1 else await choose_project(folder, boards)
+        if view is not state["view"]:
+            return False
         if project is not None:
             logs.log.info("opening project %s (%s)", project.name, "in git" if project.git else "not in git")
         if project is None:
@@ -1099,25 +1327,75 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
                 ui.button("Cancel", on_click=lambda: dialog.submit(None)).props("flat")
         return await dialog
 
-    def filtered() -> bool:
-        return bool(only.value or since.value or until.value)
+    def branch_warning(message: str, error: bool = False) -> None:
+        for badge, tip in ((filter_badge, filter_tip), (branch_badge, branch_tip)):
+            badge.props("color=red" if error else "color=amber-8")
+            tip.text = message
+            badge.set_visibility(bool(message))
+        if message:
+            notify(message, type="negative" if error else "warning", multi_line=True, close_button=True)
 
-    async def query(board: str) -> kigit.History | None:
+    def change_branches(e):
+        if not state["board"] or e.value == state["branches"]:
+            return
+        # Quasar appends the newly picked option.
+        last = e.value[-1] if e.value else "all"
+        choice = [last] if last in BRANCH_CHOICES else [v for v in e.value if v not in BRANCH_CHOICES]
+        state["branches"] = choice
+        branches.value = choice
+        return find()
+
+    branches.on_value_change(change_branches)
+
+    async def query(board: str, choice: list[str]) -> kigit.History:
+        args = dict(max_count=limit.value or 0, since=since.value or "", until=until.value or "",
+                    kicad_only=only.value)
+        if choice in (["all"], ["current"]):
+            return await kigit.history(board, branches="all" if choice == ["all"] else None, **args)
         try:
-            return await kigit.history(board, max_count=limit.value or 0, since=since.value or "",
-                                       until=until.value or "", kicad_only=only.value)
-        except kigit.KigitError as e:
-            notify(str(e), type="negative", multi_line=True, close_button=True)
-            return None
+            return await kigit.history(board, branches=choice, **args)
+        except kigit.KigitError:
+            # A deleted branch makes --branch fail. Get the live refs and retry only those left.
+            h = await kigit.history(board, branches="all", **args)
+            available = {r["full"] for r in h.branches if r["kind"] != "tag"}
+            remaining = [v for v in choice if v in available]
+            if remaining == choice:
+                raise
+            return await kigit.history(board, branches=remaining, **args) if remaining else h
+
+    def set_branches(h: kigit.History, choice: list[str]) -> None:
+        options = BRANCH_CHOICES.copy()
+        options.update({r["full"]: r["name"] for r in h.branches if r["kind"] != "tag"})
+        missing = [v.split("/", 2)[-1] for v in choice if v not in options]
+        picked = [v for v in choice if v in options] or ["all"]
+        state["branches"] = picked
+        branches.set_options(options, value=picked)
+        warning = ""
+        if missing:
+            showing = "all branches" if picked == ["all"] else ", ".join(options[v] for v in picked)
+            gone = f"Branch {missing[0]} no longer exists" if len(missing) == 1 else (
+                f"Branches {', '.join(missing)} no longer exist")
+            warning = f"{gone}. Showing {showing}."
+        board = state["board"]
+        if sessions.branches(board) != picked and not sessions.set_branches(board, picked):
+            warning += " Couldn't save the branch filter for this project."
+        branch_warning(warning.strip())
 
     def show_count(h: kigit.History) -> None:
-        what = "commits changed the board or schematic" if only.value else "commits"
+        what = "commit" if h.total == 1 else "commits"
+        if only.value:
+            what += " changed a board or schematic"
+        scope = ", ".join(branches.options[v] for v in branches.value)
+        if branches.value == ["all"]:
+            scope = "all branches"
+        elif branches.value == ["current"]:
+            scope = "the current branch"
         when = ""
         if since.value or until.value:
             when = f" between {since.value or 'the start'} and {until.value or 'now'}"
         shown = len(h.commits)
-        count.text = (f"{h.total} {what}{when}" if shown == h.total
-                      else f"Showing the latest {shown} of {h.total} {what}{when}")
+        number = str(h.total) if shown == h.total else f"Showing the latest {shown} of {h.total}"
+        count.text = f"{number} {what} on {scope}{when}"
         here = os.path.dirname(h.board) or "."
         moved = [f for f in h.folders if f != here]
         if moved:
@@ -1142,11 +1420,19 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         no_git_button.set_visibility(True)
 
     async def load_history(project: kigit.Project) -> bool:
+        view = state["view"]
         status.text = f"Reading {project.name} history..."
-        h = await query(project.board)
-        if h is None:
+        choice = sessions.branches(project.board)
+        try:
+            h = await query(project.board, choice)
+        except kigit.KigitError as e:
+            if view is not state["view"]:
+                return False
+            branch_warning(str(e), error=True)
             status.text = ""
             show_message("error_outline", "Couldn't read the history.", tone="text-red-400")
+            return False
+        if view is not state["view"]:
             return False
         logs.log.info("loaded %s: %d of %d commits listed", project.board, len(h.commits), h.total)
         sessions.opened(project.dir, project.board, project.name)
@@ -1155,15 +1441,18 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         background_tasks.create(take_snapshots([project.board]))
         commits_drawer.show()
         state["board"], state["history"], state["name"] = project.board, h, project.name
+        state["search"] = None  # a search of the project before is out of date
+        set_branches(h, choice)
         folder_input.value = project.dir
         project_label.text = project.name
         status.text = h.repo
         show_count(h)
-        fill()
         threads_changed()
         await check_strays()
+        if view is not state["view"]:
+            return False
         show_message("compare_arrows", "Pick two commits on the left, then press Compare.",
-                     "The newest entry is your working tree: HEAD plus any uncommitted changes.")
+                     "The first entry is your working tree: HEAD plus any uncommitted changes.")
         return True
 
     # ---------------------------------------------------------- landing page
@@ -1185,7 +1474,7 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         if not await open_folder(s.dir, prefer=s.board):
             return
         if resume and s.last:
-            await run_diff(s.last.old, s.last.new, compare_btn)
+            await run_diff(s.last.old, s.last.new, compare_btn, typed=True)  # already in order
 
     # Each card's picture: KiCad renders it (kigit --render, a few seconds),
     # one at a time in the background; a card waiting for one is updated
@@ -1309,7 +1598,8 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
             if s.last:
                 with ui.row().classes("items-center gap-1 text-xs text-gray-400 no-wrap w-full"):
                     ui.icon("compare_arrows", size="xs")
-                    ui.label(f"Last compared {s.last.old_label} ↔ {s.last.new_label}").classes("whitespace-nowrap")
+                    last = f"Last compared {s.last.old_label} ↔ {s.last.new_label}"
+                    ui.label(last).classes("truncate").tooltip(last)
                     if s.last.subject:
                         ui.label(f"· {s.last.subject}").classes("truncate text-gray-500")
             with ui.row().classes("gap-2 mt-2"):
@@ -1325,11 +1615,21 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
             notify("Open a project first", type="warning")
             return
         status.text = "Searching history..."
-        h = await query(state["board"])
-        status.text = state["history"].repo if state["history"] else ""
-        if h is None:
+        search = state["search"] = object()
+        choice = state["branches"]
+        try:
+            h = await query(state["board"], choice)
+        except kigit.KigitError as e:
+            if search is state["search"]:
+                status.text = state["history"].repo
+                branch_warning(str(e), error=True)
             return
+        if search is not state["search"]:
+            return
+        status.text = h.repo
         state["history"] = h
+        disc.head = h.head
+        set_branches(h, choice)
         show_count(h)
         fill()
         await check_strays()
@@ -1350,7 +1650,13 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         for t in disc.all():
             if t.commit not in thread_of or rank[t.status] < rank[thread_of[t.commit]]:
                 thread_of[t.commit] = t.status
-        head = h.commits[0] if h.commits else None
+        head_index = next((i for i, c in enumerate(h.commits, 1) if c.hash == h.head), -1)
+        current = next((r["full"] for r in h.branches if r["current"]), "")
+        history = [(LOCAL, [h.head] if head_index > 0 else [])]
+        history.extend((c.hash, c.graph) for c in h.commits)
+        layout = graph.layout(history)
+        lanes = max(row.width for row in layout)
+        table.style(f"--graph-width: {min(lanes, MAX_LANES) * 12 + 4}px")
         if local.dirty:
             subject = f"HEAD + uncommitted changes ({len(local.files)} file{'s' if len(local.files) != 1 else ''})"
             tip = "Your working tree: HEAD plus these uncommitted changes:\n" + "\n".join(
@@ -1358,22 +1664,32 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         else:
             subject = "HEAD (no uncommitted changes)"
             tip = "Your working tree, which matches HEAD."
-        if head and not filtered():  # with filters the first row needn't be HEAD
+        if head_index > 0:
+            head = h.commits[head_index - 1]
             tip += f"\n\nHEAD is {head.short}: {head.subject}"
+        elif h.head:
+            tip += f"\n\nHEAD is {short_rev(h.head)} (outside this list)."
         tip += "\n\nCompare it with a commit to see your changes. It can't be reviewed: reviews belong to commits, " \
                "so commit it first."
         rows.append({"hash": LOCAL, "short": "HEAD*" if local.dirty else "HEAD", "pcb": local.pcb,
-                     "sch": local.sch, "date": "now", "subject": subject, "tip": tip, "parent": "",
-                     "reviewed": False})
+                     "sch": local.sch, "other_pcb": local.other_pcb, "other_sch": local.other_sch,
+                     "date": "now", "subject": subject, "tip": tip, "parent": "",
+                     "reviewed": False, "chips": [], "more": [], "merge": False})
         for c in h.commits:
             message = c.subject + (f"\n\n{c.body}" if c.body else "")
             tip = f"{message}\n\n{c.author} · {c.date}\n{c.hash}"
-            rows.append({"hash": c.hash, "short": c.short, "pcb": c.pcb, "sch": c.sch, "date": c.date[:16],
+            chips = ref_chips(c.refs, current)
+            rows.append({"hash": c.hash, "short": c.short, "pcb": c.pcb, "sch": c.sch,
+                         "other_pcb": c.other_pcb, "other_sch": c.other_sch, "date": c.date[:16],
                          "subject": c.subject, "tip": tip, "parent": c.parent, "author": c.author, "body": c.body,
+                         "chips": chips[:3], "more": [chip["label"] for chip in chips[3:]], "merge": len(c.parents) > 1,
                          "reviewed": c.hash in reviewed, "thread": thread_of.get(c.hash, "")})
+        for i, row in enumerate(rows):
+            row["head"] = i == head_index
+            row["graph"] = graph_cell(layout[i], lanes, i, head_index)
         table.rows = rows
-        keep = {r["hash"] for r in rows}
-        table.selected = [r for r in table.selected if r["hash"] in keep]
+        keep = {r["hash"]: r for r in rows}
+        table.selected = [keep[r["hash"]] for r in table.selected if r["hash"] in keep]
         table.update()
         on_select()
 
@@ -1515,6 +1831,7 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
     def subject_of(rev: str) -> str:
         if rev.startswith(kigit.DISK):
             return rev[len(kigit.DISK):]  # the board file
+        rev, _ = split_rev(rev)
         return next((r.get("subject", "") for r in table.rows if r["hash"] == rev), "")
 
     async def view_3d() -> None:
@@ -1538,11 +1855,14 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
                          "kicad-cli exports the board with its parts' 3D models (several at the same time); "
                          "after that a commit opens straight away.")
             status.text = "Building 3D board..."
+            view = state["view"]
             started = time.monotonic()
             failed = await build_models(names, build_bar, build_time)
             state["busy3d"] = False
             view3d_btn.props(remove="loading")
             on_select()
+            if view is not state["view"]:
+                return
             if failed:
                 status.text = ""
                 short = {r["hash"]: r["short"] for r in rows}
@@ -1563,6 +1883,10 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
     # The 3D dock: the comparison's boards in 3D beside it (state["pair"]: old, new).
     def no_comparison() -> None:
         """No comparison on screen any more: no dock."""
+        start_view()
+        board_bar.clear()
+        board_bar.set_visibility(False)
+        board_warning("")
         state["pair"] = None
         dock_btn.set_visibility(False)
         diff3d_btn.set_visibility(False)
@@ -1662,7 +1986,8 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         revs = list(pair) if side == "both" else [pair[0] if side == "old" else pair[1]]
         token = state["dock_token"] = state.get("dock_token", 0) + 1
         board = state["board"] or ""
-        names = {r: board3d_name(board, r) for r in revs}
+        repo = state["history"].repo if state["history"] else ""
+        names = {r: board3d_name(board, r, repo) for r in revs}
         state["dock_src"] = ""
         if any(not (CACHE / n).exists() for n in names.values()):
             dock_frame.set_visibility(False)
@@ -1761,7 +2086,8 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
             return
         old, new = pair
         board = state["board"] or ""
-        names = {r: board3d_name(board, r) for r in (old, new)}
+        repo = state["history"].repo if state["history"] else ""
+        names = {r: board3d_name(board, r, repo) for r in (old, new)}
         data = hashlib.sha1(f"3ddiff|{board}|{names[old]}|{names[new]}".encode()).hexdigest()[:12] + ".json"
         todo = [r for r, n in names.items() if not (CACHE / n).exists()]
         timed = new[len(kigit.DISK):] if new.startswith(kigit.DISK) else board
@@ -1791,44 +2117,189 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         if not a or not b:
             notify("Enter both an old and a new commit", type="warning")
             return
-        await run_diff(a, b, manual_btn)
+        if not state["board"]:
+            notify("Open a project first", type="warning")
+            return
+        # Keep typed order unless New is strictly older. A ref's merge
+        # base with itself is its full hash, even for names like HEAD~1.
+        view = start_view()
+        board = state["board"]
 
-    async def run_diff(a: str, b: str, button: ui.button, review_of: dict | None = None) -> bool:
-        """Diffs two revisions and shows the viewer. kigit orders them by
-        history (older first); LOCAL is always the newest. review_of: the
+        async def resolve(rev: str) -> str:
+            return rev if is_hash(rev) else await kigit.merge_base(board, rev, rev)
+
+        left, right = split_rev(a)[0], split_rev(b)[0]
+        if left == LOCAL and right != LOCAL:
+            a, b = b, a
+        elif right != LOCAL and left != right:
+            try:
+                base = await kigit.merge_base(board, left, right)
+                if base and base == await resolve(right) and base != await resolve(left):
+                    a, b = b, a
+            except kigit.KigitError:
+                pass  # a revision git doesn't know: run_diff says so
+        if view is not state["view"]:
+            return
+        await run_diff(a, b, manual_btn, typed=True)
+
+    def start_view(button: ui.button | None = None) -> object:
+        """Only the latest request can change the viewer and its controls."""
+        previous = state.get("loading")
+        if previous is not None:
+            previous.props(remove="loading")
+        state["loading"] = button
+        if button is not None:
+            button.props("loading")
+        state["view"] = object()
+        return state["view"]
+
+    async def write_page(view: object, name: str, make) -> list[str]:
+        """Two requests for the same files can read different edits: the older
+        one mustn't overwrite the newer one's page."""
+        with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+            page = Path(temp) / name
+            warnings = await make(page)
+            if view is state["view"]:
+                page.replace(CACHE / name)
+            return warnings
+
+    def board_warning(message: str) -> None:
+        board_tip.text = board_status_tip.text = message
+        board_badge.set_visibility(bool(message))
+        board_status.set_visibility(bool(message))
+
+    def show_boards(files: list[kigit.BoardFile], a: str, b: str, review_of: dict | None) -> None:
+        board_bar.clear()
+        project = state["history"].board
+        old, left = split_rev(a)
+        new, right = split_rev(b)
+        first, second = left or project, right or project
+        same = first == second and any(f.path == first and f.status == "same" for f in files)
+        board_bar.set_visibility(len(files) > 1 or same)
+        if len(files) > 1:
+            ordered = sorted(files, key=lambda f: (f.path != project, f.status == "same", f.path))
+
+            def picker(side: str, rev: str, path: str) -> ui.select:
+                options = {f.path: f"{f.path} · {f.status}" for f in ordered if getattr(f, side)}
+                with ui.row().classes("kigit-side flex-1 min-w-0 items-center gap-1 no-wrap"):
+                    ui.label(short_rev(rev)).classes("font-mono text-gray-400 truncate")
+                    choice = ui.select(options, value=path if path in options else None, with_input=True,
+                                       on_change=lambda: change()).props(
+                        f'dense dark outlined aria-label="{side.title()} board" placeholder="Auto match"'
+                    ).classes("kigit-board flex-1 min-w-0 text-xs").mark(f"{side}-board")
+                    choice.props["title"] = path if path in options else f"kigit matched the moved board for {project}"
+                    # Keep the status in the menu, leaving the field for the path.
+                    choice.props[":option-label"] = "opt => opt.label.slice(0, opt.label.lastIndexOf(' · '))"
+                    choice.add_slot("option", '''
+                        <q-item v-bind="props.itemProps" dense>
+                          <q-item-section class="text-xs" style="overflow-wrap:anywhere">
+                            {{ props.opt.label }}
+                          </q-item-section>
+                        </q-item>''')
+                    return choice
+
+            async def change(reset: bool = False) -> None:
+                if old_choice.is_deleted:
+                    return
+
+                def spec(rev: str, path: str | None) -> str:
+                    return rev if reset or not path or path == project else f"{rev}:{path}"
+
+                ok = await run_diff(spec(old, old_choice.value), spec(new, new_choice.value), compare_btn,
+                                    review_of=review_of, typed=True)
+                if not ok and not old_choice.is_deleted and not state.get("loading"):
+                    show_boards(files, a, b, review_of)  # restore the pair still on screen
+
+            with board_bar, ui.row().classes("w-full items-center no-wrap gap-2"):
+                ui.label("Board:").classes("text-gray-300")
+                old_choice = picker("old", old, first)
+                ui.label("↔").classes("text-gray-400")
+                new_choice = picker("new", new, second)
+                ui.button(icon="restart_alt", on_click=lambda: change(reset=True)).props(
+                    'flat dense round size=sm aria-label="Reset"').tooltip(
+                    "Reset both sides to " + project).mark("reset-board")
+            if left or right:
+                with board_bar:
+                    ui.tooltip("Reviews and pins are for the open board only. Notes store a commit and a "
+                               "name without a board path. Reset to return to the open board.").props(
+                        'anchor="top middle" self="bottom middle" delay=500')
+        if same:
+            where = "both revisions" if LOCAL in (old, new) else "both commits"
+            message = f"{Path(first).name} is identical in {where}."
+            count = sum(f.status != "same" for f in files)
+            if count:
+                message += f" {count} other board{'s' if count != 1 else ''} changed: pick one above."
+            with board_bar:
+                ui.label(message).classes("text-amber-400 break-all")
+
+    async def run_diff(a: str, b: str, button: ui.button, review_of: dict | None = None,
+                       typed: bool = False) -> bool:
+        """Diffs two revisions and shows the viewer. Picked commits are put in
+        list order (lower = older); typed ones stay as given. review_of: the
         commit row whose review opens alongside (a single commit's change).
         False if it couldn't."""
         board = state["board"]
         if not board:
             notify("Open a project first", type="warning")
             return False
+        # Older first: lower in the list (LOCAL, at the top, is the newest).
+        old, left = split_rev(a)
+        new, right = split_rev(b)
+        if left == state["history"].board:
+            a, left = old, ""
+        if right == state["history"].board:
+            b, right = new, ""
+        order = {r["hash"]: i for i, r in enumerate(table.rows)}
+        if not typed and old in order and new in order and order[old] < order[new]:
+            a, b = b, a
+            old, new = new, old
+        view = start_view(button)
         name = page_name(board + options_key(), a, b)
         out = CACHE / name
         # Only full hashes always mean the same commit; names like HEAD~1 or
         # a branch can move, and LOCAL changes as you edit, so re-diff those.
-        cacheable = all(len(r) == 40 and all(c in "0123456789abcdef" for c in r) for r in (a, b))
-        button.props("loading")
+        cacheable = is_hash(old) and is_hash(new)
         logs.log.info("compare %s .. %s%s", a, b, options_note())
         status.text = "Comparing..."
         started = time.monotonic()
-        try:
-            if not (cacheable and out.exists()):
-                for w in await kigit.diff_html(board, a, b, out, silkscreen=silk.value, source=src.value):
-                    notify(w, type="warning", multi_line=True, close_button=True)
-        except kigit.KigitError as e:
-            status.text = ""
-            notify(str(e), type="negative", multi_line=True, close_button=True)
+
+        async def make_page() -> list[str]:
+            if cacheable and out.exists():
+                return []
+            return await write_page(view, name, lambda page: kigit.diff_html(
+                board, a, b, page, silkscreen=silk.value, source=src.value))
+
+        warnings, files = await asyncio.gather(make_page(), kigit.boards(board, old, new), return_exceptions=True)
+        if view is not state["view"]:
             return False
-        finally:
-            button.props(remove="loading")
+        button.props(remove="loading")
+        state["loading"] = None
+        if isinstance(warnings, BaseException):
+            status.text = ""
+            board_warning(str(warnings))
+            notify(str(warnings), type="negative", multi_line=True, close_button=True)
+            project = state["history"].board
+            if not (left or right or isinstance(files, BaseException)) and files and not any(
+                    f.path == project and f.old and f.new for f in files):
+                show_message("error_outline", f"{project} isn't in both revisions",
+                             "Pick a board for each side above.", "text-red-400")
+                show_boards(files, a, b, review_of)
+                board_warning(str(warnings))
+            return False
+        for w in warnings:
+            notify(w, type="warning", multi_line=True, close_button=True)
+        if isinstance(files, BaseException):
+            message = f"Couldn't list boards: {files}"
+            board_warning(message)
+            notices.warn(message)
+            files = []
+        else:
+            board_warning("")
+        show_boards(files, a, b, review_of)
         status.text = f"{short_rev(a)} ↔ {short_rev(b)} · {time.monotonic() - started:.1f} s"
         logs.log.info("compared %s .. %s in %.2f s", a, b, time.monotonic() - started)
         activity.record("compare")
         show_page(name)
-        # Older first: lower in the list (LOCAL, at the top, is the newest).
-        order = {r["hash"]: i for i, r in enumerate(table.rows)}
-        if a in order and b in order and order[a] < order[b]:
-            a, b = b, a
         state["pair"] = (a, b)
         state["files_pair"] = False
         diff3d_btn.set_visibility(True)
@@ -1836,7 +2307,7 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         dock_btn.set_visibility(True)
         if dock.visible:
             background_tasks.create(dock_load())
-        if review_of:
+        if review_of and not (left or right):
             panel.open(Path(board).parent, review_of["hash"], review_of.get("parent", ""), review_of["subject"],
                        review_of.get("date", ""), review_of.get("author", ""), review_of.get("body", ""))
         else:
@@ -1847,7 +2318,7 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
         # Open on the schematic; the cache-buster makes a regenerated page reload.
         landing.set_visibility(False)
         panel.set_pinned(None)
-        frame.props(f'src="/diffs/{name}?t={int(time.time())}#sch"')
+        frame.props(f'src="/diffs/{name}?t={time.time_ns()}#sch"')
         placeholder.set_visibility(False)
         frame.set_visibility(True)
 
@@ -1951,18 +2422,27 @@ body.kigit-dragging iframe { pointer-events: none; }  /* else the frames swallow
 
     async def run_files_diff(old_board: str, new_board: str) -> None:
         # Always regenerated: files on disk can change between comparisons.
+        view = start_view()
         name = page_name("files" + options_key(), old_board, new_board)
         status.text = "Comparing..."
         logs.log.info("compare files %s .. %s", old_board, new_board)
         started = time.monotonic()
         try:
-            for w in await kigit.diff_files_html(old_board, new_board, CACHE / name, silkscreen=silk.value,
-                                                 source=src.value):
-                notify(w, type="warning", multi_line=True, close_button=True)
+            warnings = await write_page(view, name, lambda page: kigit.diff_files_html(
+                old_board, new_board, page, silkscreen=silk.value, source=src.value))
         except kigit.KigitError as e:
+            if view is not state["view"]:
+                return
             status.text = ""
             notify(str(e), type="negative", multi_line=True, close_button=True)
             return
+        if view is not state["view"]:
+            return
+        for w in warnings:
+            notify(w, type="warning", multi_line=True, close_button=True)
+        board_bar.clear()
+        board_bar.set_visibility(False)
+        board_warning("")
         label = lambda b: Path(b).parent.name or Path(b).name
         # No git here: leave the project open before (its commit list and the
         # rest), so nothing on screen is about another board.

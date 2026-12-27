@@ -40,11 +40,7 @@ std::pair<int, int> overlap(const std::unordered_set<std::string>& a, const std:
 }
 
 bool path_is_searchable(const std::string& rel) {
-    fs::path p(rel);
-    if (!is_board_name(p.filename().string())) return false;
-    for (const auto& part : p.parent_path())
-        if (is_skipped_dir(part.string())) return false;
-    return true;
+    return is_board_name(fs::path(rel).filename().string()) && !is_in_skipped_dir(rel);
 }
 
 std::string percent(double v) {
@@ -64,6 +60,12 @@ bool is_skipped_dir(std::string_view name) {
            name == "build" || name == "node_modules";
 }
 
+bool is_in_skipped_dir(const std::string& rel) {
+    for (const auto& part : fs::path(rel).parent_path())
+        if (is_skipped_dir(part.string())) return true;
+    return false;
+}
+
 std::optional<std::string> read_board_at(const std::string& root, const std::string& rel,
                                          const git::Revision& rev) {
     if (!rev.local) return git::show(root, rel, rev);
@@ -72,6 +74,14 @@ std::optional<std::string> read_board_at(const std::string& root, const std::str
     std::ostringstream ss;
     ss << f.rdbuf();
     return ss.str();
+}
+
+std::optional<std::string> read_selected_board(const std::string& root, const std::string& fallback,
+                                               const git::Revision& rev) {
+    if (rev.board_rel.empty()) return read_board_at(root, fallback, rev);
+    if (!rev.local || fs::is_regular_file(fs::path(root) / rev.board_rel))
+        if (auto text = read_board_at(root, rev.board_rel, rev)) return text;
+    throw std::runtime_error("board '" + rev.board_rel + "' does not exist or cannot be read at " + rev.spec);
 }
 
 std::vector<std::string> list_boards(const std::string& root, const git::Revision& rev) {

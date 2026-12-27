@@ -77,7 +77,7 @@ Pieces:
 | `parts/` | part lookups: `offer` (`Offer`, `cost_at`, `parse_price`), `source` (`Source`: a site; `send` paces calls), `mouser` (Search API v1), `digikey` (Product Information v4, token, substitutes), `match` (pick or choices), `store` (keys, cache in the app folder), `lookup` (a BOM through the cache, JSON, table) |
 | `sch/` | `schematic` (load `.kicad_sch` hierarchy, compute nets and buses), `sch_diff` (schematic diff), `netcheck` (compare with a KiCad netlist), `bom` (bill of materials: lines, part number fields, search queries and links) |
 | `report/` | `html` (JSON for the viewer and `--json`; embeds the viewer), `viewer_template.hpp.in` |
-| `commands/` | the CLI: `options` (parsing, `--help`), `common` (shared helpers: board paths, warnings, output paths, `git_board`), `summary` (terminal summary), `diff` (compare, also `--check-netlist`), `history` (`--log`, `--rewritten`), `board3d` (`--3d`), `example` (`kigit example`), `uninstall` (`kigit uninstall`), `bom` (`kigit bom`), `projects` (`--projects`), `gui` (`kigit gui`) |
+| `commands/` | the CLI: `options` (parsing, `--help`), `common` (shared helpers: board paths, warnings, output paths, `git_board`), `summary` (terminal summary), `diff` (compare, also `--check-netlist`), `history` (`--log`, `--boards`, `--rewritten`, `--merge-base`), `board3d` (`--3d`), `example` (`kigit example`), `uninstall` (`kigit uninstall`), `bom` (`kigit bom`), `projects` (`--projects`), `gui` (`kigit gui`) |
 | `src/main.cpp` | starts the session log, then runs the command |
 
 Everything except `commands/` and `main.cpp` builds into the `kigit_core`
@@ -90,7 +90,8 @@ Other folders:
   `source.js` (the source panel, shared by both tabs), `pcb.js`, `sch.js`. CMake combines them into one page and embeds it in the
   binary as a byte array. MSVC limits string literal length, hence bytes.
 - `gui/kigit_gui/`: `app.py` (the UI), `kigit.py` (runs the CLI with
-  `asyncio.to_thread(subprocess.run)`), `logs.py`, `folder_picker.py`,
+  `asyncio.to_thread(subprocess.run)`), `graph.py` (lanes for the commit
+  list's branch graph), `logs.py`, `folder_picker.py`,
   `review.py` (review file format), `review_panel.py` (the review drawer),
   `threads.py` + `discussions.py` (PR-style discussions),
   `rewritten.py` (reviews of rebased/amended/squashed commits),
@@ -202,6 +203,7 @@ When checking by hand, use kicad-cli's default netlist format:
 ```
 kigit [OPTIONS] [OLD..NEW | OLD NEW | REV] [BOARD.kicad_pcb]
 kigit --files OLD.kicad_pcb NEW.kicad_pcb     # no git
+kigit --boards OLD NEW                        # boards in either revision, as JSON
 kigit gui [PROJECT_DIR] [--port N]
 ```
 
@@ -212,6 +214,11 @@ at once. localStorage settings are per origin, so per port.
 
 - No revisions means HEAD vs `LOCAL` (the working tree). If OLD is newer than
   NEW they're swapped (`--no-swap` to keep the order).
+- `REV:PATH` (also `LOCAL:PATH`) picks the exact board file on that side
+  (`git::board_path_separator`, `git::resolve_board`): PATH is relative to
+  the git root, with forward slashes and no `..` parts. It goes with two
+  separate revision arguments (`OLD NEW`), or `--3d`; not `OLD..NEW`,
+  `--files`, `--log` or `--boards`.
 - `-C/--kicad-repo DIR`, `-o FILE` (`-` = stdout), `-n` no browser, `-s` all
   stats, `--json`, `--silkscreen`, `--source`, `-q`, `-V/--verbose` (not `-v`, which is
   `--version`).
@@ -220,8 +227,9 @@ at once. localStorage settings are per origin, so per port.
   commits with the same author email and author time (`git::rewritten`);
   times are in seconds, so if several match, those with the old subject win.
 - `--3d [REV] [-o FILE.glb]` (GUI's 3D view): one revision (default
-  LOCAL) as binary glTF, made by `kicad-cli pcb export glb` with tracks,
-  pads, zones, silkscreen and mask. For a commit, the board (found by
+  LOCAL; `REV:PATH` or `LOCAL:PATH` for an exact board) as binary glTF,
+  made by `kicad-cli pcb export glb` with tracks, pads, zones, silkscreen
+  and mask. For a commit, the board (found by
   `find_similar_board` if it moved), its `.kicad_pro` and every 3D model file
   in the repo (`.step`, `.wrl`, ...) are written to a temp folder in the repo's
   layout, so `${KIPRJMOD}` paths resolve; LOCAL uses the file on disk.
@@ -252,10 +260,27 @@ at once. localStorage settings are per origin, so per port.
   `.svg` (`sessions.thumb`), served by `/session-thumb/{name}`. Tested with
   a stand-in kicad-cli (test_cli). Windows picks the newest KiCad folder
   by number, not name.
+- `--boards OLD NEW` (`run_boards`): JSON `{"boards": [...]}`, one entry per
+  board in either revision sorted by repo-relative path
+  (`path`, `old`, `new`, `status`: `same`, `changed`, `added`, `removed`).
+  Either revision can be LOCAL (untracked boards too). Used by the GUI.
 - Used by the GUI: `--log` (history JSON; `--max`, `--since`, `--until`
-  where a bare date means the whole day, `--kicad-only`; each commit has its
-  first `parent`, the real one even when filtered), `--projects`
-  (`--depth`).
+  where a bare date means the whole day, `--kicad-only`; each commit and
+  `local` is flagged `pcb` / `sch` for the open board and its schematic, and
+  `other_pcb` / `other_sch` for another board or schematic in the project's
+  folder; each commit has its
+  first `parent`, the real one even when filtered, plus `parents` (all its
+  parents), `graph` (its parents after path filtering: links through the
+  hidden commits) and `refs` (the branches, remote branches and tags that
+  point at it: `name`, `full`, `kind`); `--all` walks every local branch,
+  remote branch and tag plus HEAD; `--branch REF` walks only the refs named
+  (short or full name, repeatable, not with `--all`); the top level has
+  `branches` (local branches, remote branches and tags: `name`, `full`,
+  `kind`, `hash`, `current`) and
+  `default_branch`: `origin/HEAD`'s target, else the first that exists of
+  `origin/main`, `origin/master`, `main`, `master`, else the current branch,
+  else ""), `--merge-base A B` (`{"base": hash}`; "" if the histories are
+  unrelated), `--projects` (`--depth`).
 - `--check-netlist FILE`: compare kigit's nets with a KiCad netlist.
 - `kigit bom --write EDITS.json` (`sch/fields`, `write_fields` in
   commands/bom.cpp): **kigit only writes part information fields, never the
@@ -505,9 +530,53 @@ at once. localStorage settings are per origin, so per port.
 ### GUI (`gui/`)
 
 - Browse a folder; projects are detected up to 2 levels down. The commit
-  list starts with the working tree, has filters (limit, dates, KiCad-only)
-  and a manual revision entry. "Compare folders" works without git.
-  There's a log viewer and "Include silkscreen" / "Include source" checkboxes.
+  list starts with the working tree, has filters (limit, dates, KiCad-only,
+  Branches) and a manual revision entry. "Compare folders" works without
+  git. There's a log viewer and "Include silkscreen" / "Include source"
+  checkboxes.
+- Branch graph (commit list, graph.py + app.py): the first column draws
+  the branches as coloured lanes (`graph.layout` turns commits top first,
+  each `(hash, parents)`, into a `Row` with its lane, colour, top/bottom
+  edges and width; `app.graph_cell` draws them, the working tree row in
+  grey on lane 0 and HEAD ringed). The first `MAX_LANES` (10) lanes show,
+  with a tooltip when there are more; the column is `min(lanes, 10) * 12 +
+  4` px wide. Branch, remote and tag names are chips in the message cell
+  (`ref_chips`): a remote joins its local branch ("main | origin"), the
+  current branch first, 3 chips then "+N" with the rest on hover. The
+  Branches select (`BRANCH_CHOICES`: "All branches", the default, or
+  "Current branch" = HEAD; then each local and remote branch, no tags,
+  several at once) picks `--all`, HEAD or `--branch` per ref; it's
+  remembered per project (`sessions.branches`/`set_branches`, in
+  sessions.json). A branch that's gone warns (popup, amber "!" on the
+  filter, warning notice) and falls back to the rest or all branches.
+  Right-click a commit: "Compare with where it left <default branch>"
+  (`compare_with_base`, from `--merge-base`; off for the working tree or
+  when there's no default branch; compares base..commit, or says it's
+  already in the branch / shares no history). In a narrow list (container
+  under 36rem) the time is hidden from the date column. Picked commits are
+  compared in list order, older first (`run_diff`); ones typed by hand
+  stay as typed unless New is an ancestor of Old (`typed=True`).
+- Commit tags (`TAGS_CELL`): PCB/SCH badges are coloured for the open board
+  (`pcb`, `sch`) and grey for another board or its schematic (`other_pcb`,
+  `other_sch`; grey only when the open board didn't change in that commit).
+- Board bar (app.py `show_boards`): above the viewer, when the two
+  revisions hold more than one board between them (or the open board is
+  identical in both), a picker
+  per side from `--boards OLD NEW` (boards present on that side, `path ·
+  status`; typing filters, "Auto match" when kigit matched a moved board)
+  and Reset back to the open board; picking runs `run_diff` with `REV:PATH`
+  (plain rev for the open board). An amber line says when the open board is
+  identical in both commits (and how many other boards changed). Reviews and
+  pins are for the open board only: `run_diff` doesn't open a review when
+  either side has a path, `on_pinned` ignores pins, and the tooltip says why
+  (anchors store a commit and a name, no board path). `state["pair"]` holds
+  the specs, so the 3D dock and 3D diff follow the chosen board.
+  `split_rev` splits `REV:PATH` (a reflog date can hold colons), `short_rev`
+  adds the path's last two parts. `state["view"]` tokens (`start_view()`,
+  checked after each await) make late results (diff, history, 3D, folders,
+  merge base) do nothing. Page names (`page_name(board + options_key(), a,
+  b)`) and 3D cache names (`board3d_name`; for `LOCAL:PATH` it stats
+  `repo/path`) include the path, so boards don't share a page or model.
 - Dialogs are created inside `dialog_host`.
 - Hiding and new tabs, per panel (every panel has both; keep it that way):
   commit list and review panel: `panels.Panels` makes the drawer Quasar's

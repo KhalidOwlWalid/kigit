@@ -5,9 +5,11 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -21,12 +23,53 @@ namespace kigit::git {
 namespace {
 
 // Runs git with these arguments in `dir` (no shell involved, so nothing in
-// an argument is ever interpreted). `ok` receives success.
-std::string git(const std::string& dir, std::vector<std::string> args, bool& ok) {
+// an argument is ever interpreted).
+platform::RunResult git(const std::string& dir, std::vector<std::string> args) {
     args.insert(args.begin(), {"git", "-C", dir});
-    platform::CommandResult r = platform::run(args); // logged there (debug)
+    return platform::run(args); // logged there (debug)
+}
+
+std::string git(const std::string& dir, std::vector<std::string> args, bool& ok) {
+    auto r = git(dir, std::move(args));
     ok = r.ok;
-    return r.out;
+    return std::move(r.out);
+}
+
+std::string commit_hash(const std::string& root, const std::string& spec) {
+    if (spec.empty() || spec.starts_with('-')) throw std::runtime_error("unknown revision '" + spec + "'");
+    bool ok;
+    std::string out = git(root, {"rev-parse", "--verify", spec + "^{commit}"}, ok);
+    if (!ok || out.empty()) throw std::runtime_error("unknown revision '" + spec + "'");
+    return out.substr(0, out.find_first_of("\r\n"));
+}
+
+// Splits on \x1f into exactly n fields (the last takes the rest).
+std::vector<std::string> fields(const std::string& s, size_t n) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (out.size() + 1 < n) {
+        size_t sep = s.find('\x1f', start);
+        if (sep == std::string::npos) break;
+        out.push_back(s.substr(start, sep - start));
+        start = sep + 1;
+    }
+    out.push_back(s.substr(start));
+    out.resize(n);
+    return out;
+}
+
+std::vector<std::string> words(std::istringstream& in) {
+    std::vector<std::string> out;
+    for (std::string word; in >> word;) out.push_back(std::move(word));
+    return out;
+}
+
+std::vector<std::string> paths_from(std::string text) {
+    std::vector<std::string> paths;
+    std::istringstream in(std::move(text));
+    for (std::string path; std::getline(in, path, '\0');)
+        if (!path.empty()) paths.push_back(std::move(path));
+    return paths;
 }
 
 } // namespace
@@ -49,6 +92,38 @@ Revision resolve(const std::string& dir, const std::string& spec) {
     std::getline(in, r.date);
     std::getline(in, r.subject);
     return r;
+}
+
+std::size_t board_path_separator(const std::string& arg) {
+    for (size_t i = 0; i < arg.size(); ++i) {
+        if (arg.compare(i, 2, "@{") == 0) {
+            i = arg.find('}', i + 2);
+            if (i == std::string::npos) break;
+        } else if (arg[i] == ':') {
+            if (i == 1 && std::isalpha(static_cast<unsigned char>(arg[0]))) break;
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+Revision resolve_board(const std::string& root, const std::string& spec) {
+    size_t colon = board_path_separator(spec);
+    if (colon == std::string::npos) return resolve(root, spec);
+    std::string path = spec.substr(colon + 1);
+    auto invalid = [&] {
+        throw std::runtime_error("invalid board path in '" + spec +
+                                 "': use a repo-relative .kicad_pcb path with forward slashes and no '..' parts");
+    };
+    if (!path.ends_with(".kicad_pcb") || path.starts_with('/') || path.find_first_of("\\:") != std::string::npos)
+        invalid();
+    std::filesystem::path rel(path);
+    for (const auto& part : rel)
+        if (part == "..") invalid();
+    Revision rev = resolve(root, spec.substr(0, colon));
+    rev.spec = spec;
+    rev.board_rel = rel.lexically_normal().generic_string();
+    return rev;
 }
 
 Revision from_file(const std::string& path, const std::string& label) {
@@ -98,7 +173,7 @@ std::string toplevel(const std::string& dir) {
 
 std::optional<std::string> show(const std::string& root, const std::string& rel, const Revision& rev) {
     bool ok;
-    std::string text = git(root, {"show", rev.hash + ":" + rel}, ok);
+    std::string text = git(root, {"cat-file", "blob", rev.hash + ":" + rel}, ok);
     if (!ok) return std::nullopt;
     return text;
 }
@@ -106,39 +181,129 @@ std::optional<std::string> show(const std::string& root, const std::string& rel,
 std::vector<std::string> list_files(const std::string& root, const Revision& rev) {
     bool ok;
     std::string out = git(root, {"ls-tree", "-r", "-z", "--name-only", "--full-tree", rev.hash}, ok);
-    std::vector<std::string> files;
-    if (!ok) return files;
-    size_t start = 0;
-    for (size_t i = 0; i < out.size(); ++i) {
-        if (out[i] == '\0') {
-            if (i > start) files.push_back(out.substr(start, i - start));
-            start = i + 1;
-        }
+    return ok ? paths_from(std::move(out)) : std::vector<std::string>{};
+}
+
+std::map<std::string, std::string> tree_blobs(const std::string& root, const Revision& rev) {
+    auto r = git(root, {"ls-tree", "-r", "-z", "--full-tree", rev.hash});
+    if (!r.ok) throw std::runtime_error("could not list files at " + rev.spec);
+    std::map<std::string, std::string> blobs;
+    for (const auto& row : paths_from(std::move(r.out))) {
+        size_t tab = row.find('\t');
+        if (tab == std::string::npos) continue;
+        std::istringstream header(row.substr(0, tab));
+        std::string mode, type, id;
+        header >> mode >> type >> id;
+        if (type == "blob") blobs.emplace(row.substr(tab + 1), std::move(id));
     }
-    return files;
+    return blobs;
+}
+
+std::vector<std::string> worktree_files(const std::string& root, const std::string& pathspec) {
+    std::vector<std::string> args{"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"};
+    if (!pathspec.empty()) args.insert(args.end(), {"--", pathspec});
+    auto r = git(root, std::move(args));
+    if (!r.ok) throw std::runtime_error("could not list files in the working tree");
+    return paths_from(std::move(r.out));
+}
+
+std::vector<std::string> hash_files(const std::string& root, const std::vector<std::string>& paths) {
+    if (paths.empty()) return {};
+    // Git's filters apply (line endings, LFS), so an untouched file matches its commit.
+    // --stdin-paths accepts Git's double-quoted paths, including escaped newlines.
+    std::string input;
+    for (const auto& path : paths) {
+        input += '"';
+        for (char c : path) {
+            if (c == '\n') input += "\\n";
+            else if (c == '\r') input += "\\r";
+            else {
+                if (c == '"' || c == '\\') input += '\\';
+                input += c;
+            }
+        }
+        input += "\"\n";
+    }
+    auto r = platform::run_input({"git", "-C", root, "hash-object", "--stdin-paths"}, input, true);
+    if (!r.ok) throw std::runtime_error("could not hash working tree boards: " + r.err);
+    std::istringstream in(std::move(r.out));
+    auto ids = words(in);
+    if (ids.size() != paths.size()) throw std::runtime_error("git returned an unexpected number of board hashes");
+    return ids;
 }
 
 namespace {
 
-std::vector<std::string> query_args(const LogQuery& q) {
-    std::vector<std::string> a;
+void append_query(std::vector<std::string>& a, const LogQuery& q) {
+    a.push_back("--date-order");
     if (q.max_count > 0) a.push_back("-n" + std::to_string(q.max_count));
     if (!q.since.empty()) a.push_back("--since=" + q.since);
     if (!q.until.empty()) a.push_back("--until=" + q.until);
-    return a;
-}
-
-std::vector<std::string> path_args(const LogQuery& q) {
-    std::vector<std::string> a;
-    if (q.paths.empty()) return a;
+    a.insert(a.end(), q.revisions.begin(), q.revisions.end());
     a.push_back("--");
     a.insert(a.end(), q.paths.begin(), q.paths.end());
-    return a;
 }
 
-std::vector<std::string> join(std::vector<std::string> a, const std::vector<std::string>& b) {
-    a.insert(a.end(), b.begin(), b.end());
-    return a;
+std::string run_log(const std::string& root, std::vector<std::string> args, const LogQuery& q) {
+    if (q.revisions.empty()) return "";
+    if (args.front() == "log") args.insert(args.begin() + 1, "--diff-merges=first-parent");
+    append_query(args, q);
+    auto r = git(root, std::move(args));
+    if (!r.ok) throw std::runtime_error("could not read git history");
+    return std::move(r.out);
+}
+
+using Graph = std::vector<std::pair<std::string, std::vector<std::string>>>;
+
+Graph read_graph(const std::string& root, const LogQuery& q) {
+    std::istringstream in(run_log(root, {"log", "--parents", "--no-patch", "--format=%H %P"}, q));
+    Graph graph;
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream row(line);
+        std::string hash;
+        if (row >> hash) graph.emplace_back(std::move(hash), words(row));
+    }
+    return graph;
+}
+
+void add_graph(const std::string& root, LogQuery q, std::vector<Commit>& commits) {
+    auto matches = [&](const Graph& graph) {
+        return std::equal(graph.begin(), graph.end(), commits.begin(), commits.end(),
+                          [](const auto& row, const Commit& c) { return row.first == c.hash; });
+    };
+    Graph graph = read_graph(root, q);
+    if (!matches(graph)) {
+        // Parent rewriting can show extra merges. Walk the full filtered history
+        // so those merges cannot consume the commit limit, and link through them.
+        if (q.max_count > 0) {
+            q.max_count = 0;
+            graph = read_graph(root, q);
+        }
+        std::istringstream in(run_log(root, {"log", "--no-patch", "--format=%H"}, q));
+        std::set<std::string> visible;
+        for (std::string hash; in >> hash;) visible.insert(std::move(hash));
+        std::map<std::string, std::vector<std::string>> hidden;
+        for (auto it = graph.rbegin(); it != graph.rend(); ++it) {
+            auto& [hash, parents] = *it;
+            std::vector<std::string> links;
+            auto add = [&](const std::string& parent) {
+                if (std::find(links.begin(), links.end(), parent) == links.end()) links.push_back(parent);
+            };
+            for (const auto& parent : parents) {
+                if (auto h = hidden.find(parent); h != hidden.end()) {
+                    for (const auto& link : h->second) add(link);
+                } else {
+                    add(parent);
+                }
+            }
+            if (visible.contains(hash)) parents = std::move(links);
+            else hidden.emplace(hash, std::move(links));
+        }
+        std::erase_if(graph, [&](const auto& row) { return !visible.contains(row.first); });
+        if (graph.size() > commits.size()) graph.resize(commits.size());
+        if (!matches(graph)) throw std::runtime_error("git history and graph list different commits");
+    }
+    for (size_t i = 0; i < commits.size(); ++i) commits[i].graph = std::move(graph[i].second);
 }
 
 } // namespace
@@ -146,99 +311,169 @@ std::vector<std::string> join(std::vector<std::string> a, const std::vector<std:
 int count(const std::string& root, const LogQuery& q) {
     LogQuery all = q;
     all.max_count = 0;
-    bool ok;
-    std::string out = git(root, join(join({"rev-list", "--count", "HEAD"}, query_args(all)), path_args(all)), ok);
-    return ok ? std::atoi(out.c_str()) : 0;
+    // Path-filtered history uses git log's merge handling.
+    if (!all.paths.empty()) {
+        auto out = run_log(root, {"log", "--no-patch", "--format=%H"}, all);
+        return static_cast<int>(std::count(out.begin(), out.end(), '\n'));
+    }
+    std::string out = run_log(root, {"rev-list", "--count"}, all);
+    return std::atoi(out.c_str());
 }
 
 std::vector<std::string> past_paths(const std::string& root, const std::string& file) {
     bool ok;
-    std::string out = git(root, {"log", "--follow", "--format=", "--name-only", "--", file}, ok);
+    std::string out = git(root, {"--literal-pathspecs", "log", "--follow", "--format=", "--name-only", "-z", "--", file}, ok);
     std::vector<std::string> paths;
-    std::istringstream in(out);
-    std::string line;
-    while (std::getline(in, line))
-        if (!line.empty() && std::find(paths.begin(), paths.end(), line) == paths.end()) paths.push_back(line);
+    for (auto& path : paths_from(std::move(out)))
+        if (std::find(paths.begin(), paths.end(), path) == paths.end()) paths.push_back(std::move(path));
     return paths;
 }
 
-std::vector<Commit> log(const std::string& root, const LogQuery& q) {
-    // One record per commit: \x1e starts it, header fields are separated by
-    // \x1f, \x1d ends the message, then the changed files one per line.
-    bool ok;
-    std::string out = git(root,
-                          join(join({"log"}, query_args(q)),
-                               join({"--format=%x1e%H%x1f%h%x1f%ci%x1f%an%x1f%P%x1f%s%x1f%b%x1d", "--name-only",
-                                     "--diff-merges=first-parent"},
-                                    path_args(q))),
-                          ok);
-    std::vector<Commit> commits;
-    if (!ok) return commits;
-    size_t pos = 0;
-    while ((pos = out.find('\x1e', pos)) != std::string::npos) {
-        size_t end = out.find('\x1e', pos + 1);
-        std::string rec = out.substr(pos + 1, end == std::string::npos ? std::string::npos : end - pos - 1);
-        pos = end == std::string::npos ? out.size() : end;
-        size_t msg_end = rec.find('\x1d');
-        std::string header = rec.substr(0, msg_end);
-        Commit c;
-        std::vector<std::string*> fields{&c.hash, &c.short_hash, &c.date, &c.author, &c.parent, &c.subject, &c.body};
-        size_t start = 0;
-        for (size_t i = 0; i < fields.size(); ++i) {
-            size_t sep = i + 1 < fields.size() ? header.find('\x1f', start) : std::string::npos;
-            *fields[i] = header.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
-            if (sep == std::string::npos) break;
-            start = sep + 1;
+BoardHistory board_history(const std::string& root, const std::vector<std::string>& revisions) {
+    if (revisions.empty()) return {};
+    std::vector<std::string> args{"log", "--topo-order", "--reverse", "--full-history", "--sparse",
+                                  "--diff-merges=first-parent", "--no-renames", "--format=%x00%H %P", "--name-status", "-z"};
+    args.insert(args.end(), revisions.begin(), revisions.end());
+    args.insert(args.end(), {"--", "*.kicad_pcb"});
+    auto r = git(root, std::move(args));
+    if (!r.ok) throw std::runtime_error("could not read board paths in git history");
+
+    // First-parent changes apply to the parent's set, including at merges.
+    BoardHistory history;
+    auto empty = std::make_shared<const std::set<std::string>>();
+    std::istringstream in(std::move(r.out));
+    in.ignore(1); // first record marker
+    for (std::string header; std::getline(in, header, '\0');) {
+        std::istringstream row(header);
+        std::string hash, parent;
+        row >> hash >> parent;
+        auto before = parent.empty() ? empty : history.at(parent);
+        std::shared_ptr<std::set<std::string>> paths;
+        for (std::string status, path; std::getline(in, status, '\0') && !status.empty() &&
+                                      std::getline(in, path, '\0');) {
+            if (status.front() == '\n') status.erase(0, 1);
+            if (status != "A" && status != "D") continue;
+            if (!paths) paths = std::make_shared<std::set<std::string>>(*before);
+            if (status == "A") paths->insert(std::move(path));
+            else paths->erase(path);
         }
+        history.emplace(std::move(hash), paths ? std::move(paths) : std::move(before));
+    }
+    return history;
+}
+
+void add_renamed_paths(const std::string& root, std::set<std::string>& paths,
+                       const std::vector<std::string>& tips, const std::string& head) {
+    if (tips.empty()) return;
+    std::vector<std::string> args{"log", "-M", "--diff-merges=first-parent", "--diff-filter=R", "--name-status", "--format=", "-z"};
+    args.insert(args.end(), tips.begin(), tips.end());
+    if (!head.empty()) args.insert(args.end(), {"--not", head});
+    args.insert(args.end(), {"--", "*.kicad_pcb"});
+    auto r = git(root, std::move(args));
+    if (!r.ok) throw std::runtime_error("could not follow board renames across refs");
+    std::istringstream in(r.out);
+    std::multimap<std::string, std::string> renames;
+    std::string status, old_path, new_path;
+    while (std::getline(in, status, '\0') && std::getline(in, old_path, '\0') && std::getline(in, new_path, '\0')) {
+        renames.emplace(old_path, new_path);
+        renames.emplace(new_path, old_path);
+    }
+    std::vector<std::string> pending(paths.begin(), paths.end());
+    for (size_t i = 0; i < pending.size(); ++i) {
+        auto [first, last] = renames.equal_range(pending[i]);
+        for (auto it = first; it != last; ++it)
+            if (paths.insert(it->second).second) pending.push_back(it->second);
+    }
+}
+
+std::vector<Commit> log(const std::string& root, const LogQuery& q) {
+    // An empty NUL field starts a record. File paths are NUL-separated too.
+    std::istringstream in(run_log(root, {"log", "--format=%x00%H%x1f%h%x1f%ci%x1f%an%x1f%P%x1f%s%x1f%b",
+                                        "--name-only", "--no-renames", "-z"}, q));
+    std::vector<Commit> commits;
+    in.ignore(1);
+    for (std::string header; std::getline(in, header, '\0');) {
+        Commit c;
+        auto f = fields(header, 7);
+        c.hash = std::move(f[0]), c.short_hash = std::move(f[1]), c.date = std::move(f[2]), c.author = std::move(f[3]);
+        c.subject = std::move(f[5]), c.body = std::move(f[6]);
+        std::istringstream parents(f[4]);
+        c.parents = words(parents);
+        if (!c.parents.empty()) c.parent = c.parents.front();
         while (!c.body.empty() && (c.body.back() == '\n' || c.body.back() == ' ')) c.body.pop_back();
-        c.parent = c.parent.substr(0, c.parent.find(' ')); // a merge's first parent
-        if (msg_end != std::string::npos) {
-            std::istringstream in(rec.substr(msg_end + 1));
-            std::string line;
-            while (std::getline(in, line))
-                if (!line.empty()) c.files.push_back(line);
+        bool first = true;
+        for (std::string path; std::getline(in, path, '\0') && !path.empty(); first = false) {
+            if (first && path.front() == '\n') path.erase(0, 1);
+            c.files.push_back(std::move(path));
         }
         commits.push_back(std::move(c));
     }
+    if (!q.paths.empty() && !commits.empty()) add_graph(root, q, commits);
+    else for (auto& c : commits) c.graph = c.parents;
     return commits;
+}
+
+Refs refs(const std::string& root) {
+    auto result = git(root, {"for-each-ref", "--sort=refname",
+                             "--format=%(refname)%1f%(HEAD)%1f%(symref)%1f%(objecttype)%1f%(objectname)%1f%(*objecttype)%1f%(*objectname)",
+                             "refs/heads", "refs/remotes", "refs/tags"});
+    if (!result.ok) throw std::runtime_error("could not list git refs");
+    Refs refs;
+    std::string current;
+    std::istringstream in(result.out);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        auto f = fields(line, 7);
+        if (f[0] == "refs/remotes/origin/HEAD") refs.default_branch = f[2];
+        if (f[0].starts_with("refs/remotes/") && f[0].ends_with("/HEAD")) continue;
+
+        Ref ref;
+        if (f[0].starts_with("refs/heads/")) {
+            ref.kind = "branch";
+            ref.current = f[1] == "*";
+            if (ref.current) current = f[0];
+        } else if (f[0].starts_with("refs/remotes/")) {
+            ref.kind = "remote";
+        } else {
+            ref.kind = "tag";
+        }
+        if (f[3] == "commit") {
+            ref.hash = f[4];
+        } else if (f[5] == "commit") {
+            ref.hash = f[6];
+        } else {
+            continue;
+        }
+        ref.name = f[0].substr(f[0].find('/', 5) + 1);
+        ref.full = std::move(f[0]);
+        refs.branches.push_back(std::move(ref));
+    }
+    for (const auto* name : {"refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"})
+        if (refs.default_branch.empty() &&
+            std::any_of(refs.branches.begin(), refs.branches.end(), [&](const Ref& ref) { return ref.full == name; }))
+            refs.default_branch = name;
+    if (refs.default_branch.empty()) refs.default_branch = current;
+    return refs;
+}
+
+std::string merge_base(const std::string& root, const std::string& a, const std::string& b) {
+    std::string left = commit_hash(root, a);
+    std::string right = commit_hash(root, b);
+    auto r = git(root, {"merge-base", left, right});
+    if (r.code == 1) return "";
+    if (!r.ok) throw std::runtime_error("could not find git merge base");
+    return r.out.substr(0, r.out.find_first_of("\r\n"));
 }
 
 std::vector<std::string> changed_files(const std::string& root, const std::string& pathspec) {
     bool ok;
-    std::string out = git(root, {"status", "--porcelain", "-z", "--", pathspec}, ok);
+    std::string out = git(root, {"--literal-pathspecs", "status", "--porcelain", "-z", "-uall", "--no-renames", "--", pathspec}, ok);
     std::vector<std::string> files;
     if (!ok) return files;
-    // Entries are "XY path\0"; renames add "\0old path".
-    size_t i = 0;
-    while (i + 3 < out.size()) {
-        size_t end = out.find('\0', i);
-        if (end == std::string::npos) break;
-        char x = out[i];
-        files.push_back(out.substr(i + 3, end - i - 3));
-        i = end + 1;
-        if (x == 'R' || x == 'C') i = out.find('\0', i) + 1;
-    }
+    // Entries are "XY path\0".
+    for (const auto& row : paths_from(std::move(out))) files.push_back(row.substr(3));
     return files;
 }
-
-namespace {
-
-// Splits on \x1f into exactly n fields (the last takes the rest).
-std::vector<std::string> fields(const std::string& s, size_t n) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    while (out.size() + 1 < n) {
-        size_t sep = s.find('\x1f', start);
-        if (sep == std::string::npos) break;
-        out.push_back(s.substr(start, sep - start));
-        start = sep + 1;
-    }
-    out.push_back(s.substr(start));
-    out.resize(n);
-    return out;
-}
-
-} // namespace
 
 std::vector<Rewritten> rewritten(const std::string& root, const std::vector<std::string>& hashes) {
     // Every commit on a branch, tag or HEAD, keyed by author email + author time.

@@ -200,7 +200,7 @@ The building blocks with no KiCad knowledge.
 
 ### `git/`
 
-- **`git`**: a thin wrapper around the `git` command line: resolve a revision, `show` a file at a revision, `log`, list files. kigit runs the real `git` program rather than a library, so it behaves exactly like the user's git.
+- **`git`**: a thin wrapper around the `git` command line: resolve a revision, `show` a file at a revision, `log` (with the graph's parents), branches and tags, merge base, list files. kigit runs the real `git` program rather than a library, so it behaves exactly like the user's git.
 - **`locate`**: finding the board in a revision when it was moved or renamed (`find_similar_board`), by comparing footprints and nets.
 
 ### `pcb/`
@@ -228,7 +228,7 @@ The command line, one file per command, in namespace `kigit::cmd`. Only the `kig
 | `options` | Parsing the command line and `--help` |
 | `diff` | The main job: steps 1 to 6 above, plus `--check-netlist` |
 | `summary` | The tables printed to the terminal |
-| `history` | `--log`: the commit list for the GUI; `--rewritten`: where rebased commits went |
+| `history` | `--log`: the commit list for the GUI; `--rewritten`: where rebased commits went; `--merge-base`: the common ancestor of two revisions |
 | `board3d` | `--3d`: the board at one revision as a 3D model, made by kicad-cli |
 | `projects` | `--projects`: KiCad projects in a folder, for the GUI |
 | `gui` | `kigit gui`: finds uv and starts the Python app |
@@ -250,10 +250,11 @@ At build time, CMake puts the four scripts into `viewer.html` and compiles the r
 
 ### `gui/`
 
-A NiceGUI app (`gui/kigit_gui/`). It doesn't link to the core: it runs the `kigit` command line (`kigit.py`) and uses its JSON output (`--projects`, `--log`, `--rewritten`, `--3d`, `--json`) or its page (`-o -`).
+A NiceGUI app (`gui/kigit_gui/`). It doesn't link to the core: it runs the `kigit` command line (`kigit.py`) and uses its JSON output (`--projects`, `--log`, `--rewritten`, `--merge-base`, `--3d`, `--json`) or its page (`-o -`).
 
 - `app.py`: the screens (open a project, pick commits, compare).
 - `kigit.py`: calling the `kigit` binary.
+- `graph.py`: the commit list's branch graph lanes (which column each commit's dot is in, and the lines through its row).
 - `folder_picker.py`, `logs.py`: the folder dialog and the log view.
 
 `kigit gui` starts it with uv, which sets up the Python environment on first run.

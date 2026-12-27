@@ -17,6 +17,7 @@ USAGE
     kigit [OPTIONS] [OLD..NEW | OLD NEW | REV] [BOARD.kicad_pcb]
     kigit gui [PROJECT_DIR] [--port N]                       (desktop app; kigit gui --help)
     kigit [OPTIONS] --files OLD.kicad_pcb NEW.kicad_pcb      (no git needed)
+    kigit --boards OLD NEW [-C DIR]                          (board paths and changes as JSON)
     kigit --3d [REV] [-o BOARD.glb]                          (3D board, via kicad-cli)
     kigit --3d --disk BOARD.kicad_pcb [-o BOARD.glb]         (3D board of a file, no git)
     kigit bom [REV] [PATH] [--json | --csv]                  (bill of materials; kigit bom --help)
@@ -39,6 +40,9 @@ REVISIONS
     OLD..NEW        two revisions, e.g. HEAD~3..HEAD or c46da63..LOCAL
     OLD NEW         same, as two arguments
     LOCAL           the board file on disk, including uncommitted changes
+    REV:PATH        pick the exact board at this revision, e.g. LOCAL:hw/a.kicad_pcb
+                    Use with OLD NEW or --3d. PATH is relative to the git root,
+                    with forward slashes and no '..' parts.
 
     If OLD is newer than NEW, they are swapped so "added" always means
     "added in the newer revision" (disable with --no-swap).
@@ -93,13 +97,19 @@ LOGGING
                         ($KIGIT_CONSOLE_LEVEL)
         --no-log        Don't write a log file
         --log           Print HEAD's history as JSON, newest first, each commit
-                        flagged if it changed the board or schematic, plus
+                        flagged for the open board and its schematic (pcb, sch)
+                        and for other boards (other_pcb, other_sch). Also lists
                         the uncommitted changes ("local"). Used by the GUI.
+        --all           With --log: include every local branch, remote branch
+                        and tag, plus HEAD
+        --branch REF    With --log: walk only this branch, remote branch or tag
+                        (short or full name). Repeat to include more refs.
+                        Cannot be combined with --all.
         --max N         With --log: at most N commits (default 2000, 0 = all)
         --since DATE, --until DATE
                         With --log: only commits in this date range
                         (anything git accepts: 2025-01-31, "2 weeks ago")
-        --kicad-only    With --log: only commits that changed the board or a
+        --kicad-only    With --log: only commits that changed a board or a
                         schematic, searched through the whole history and
                         following the project across folder renames
         --projects      Print the KiCad projects in the folder (and below,
@@ -110,6 +120,13 @@ LOGGING
                         branch or tag, and if not, the commits with the same
                         author and author date (where a rebase or amend put
                         it). Used by the GUI to move reviews.
+        --merge-base A B
+                        Print the common ancestor of two revisions as JSON.
+                        The base is empty if the histories are unrelated.
+        --boards OLD NEW
+                        List boards in either revision, sorted by repo-relative
+                        path, with status same, changed, added or removed.
+                        Either revision can be LOCAL (including untracked boards).
         --3d [REV]      Write the board at REV (default: the working tree) as a
                         3D model (.glb, binary glTF), made by KiCad's kicad-cli
                         (KiCad 8 or newer; found on PATH, in the usual install
@@ -134,6 +151,7 @@ LOGGING
 }
 
 std::optional<int> parse_options(int argc, char** argv, Options& o) {
+    std::vector<std::string> positional;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "-h" || a == "--help") {
@@ -172,6 +190,19 @@ std::optional<int> parse_options(int argc, char** argv, Options& o) {
             o.swap = false;
         } else if (a == "--log") {
             o.log_mode = true;
+        } else if (a == "--all") {
+            o.log_all = true;
+        } else if (a == "--branch") {
+            if (++i >= argc) {
+                std::cerr << "kigit: --branch needs a ref\n";
+                return 2;
+            }
+            std::string ref = argv[i];
+            if (ref.empty() || ref.starts_with('-')) {
+                std::cerr << "kigit: invalid branch or tag ref '" << ref << "'\n";
+                return 2;
+            }
+            o.log_branches.push_back(std::move(ref));
         } else if (a == "--silkscreen") {
             o.silkscreen = true;
         } else if (a == "--source") {
@@ -195,6 +226,13 @@ std::optional<int> parse_options(int argc, char** argv, Options& o) {
                 }
                 o.rewritten.push_back(h);
             }
+        } else if (a == "--merge-base" || a == "--boards") {
+            if (i + 2 >= argc) {
+                std::cerr << "kigit: " << a << " needs two revisions\n";
+                return 2;
+            }
+            (a == "--boards" ? o.boards : o.merge_base) = {argv[i + 1], argv[i + 2]};
+            i += 2;
         } else if (a == "--depth") {
             if (++i >= argc) {
                 std::cerr << "kigit: --depth needs a number\n";
@@ -236,15 +274,55 @@ std::optional<int> parse_options(int argc, char** argv, Options& o) {
         } else if (a.starts_with("-") && a.size() > 1) {
             std::cerr << "kigit: unknown option " << a << " (see --help)\n";
             return 2;
-        } else if (is_board_arg(a)) {
+        } else {
+            positional.push_back(std::move(a));
+        }
+    }
+    bool selected = false, range = false;
+    for (const auto& a : positional) {
+        size_t colon = git::board_path_separator(a);
+        size_t dots = a.find("..");
+        bool board_arg = is_board_arg(a);
+        if (board_arg && colon != std::string::npos) {
+            std::error_code ec;
+            fs::path base = expand_home(o.project_arg);
+            if (fs::is_regular_file(base, ec)) base = base.parent_path();
+            // Windows drops "LOCAL:x/.." from a path before looking, so a ".."
+            // after the colon would find a file that isn't named like that.
+            if (a.find("..", colon) == std::string::npos && fs::is_regular_file(base / expand_home(a), ec))
+                colon = std::string::npos;
+        }
+        if (board_arg && colon == std::string::npos) {
             o.board_args.push_back(a);
-        } else if (auto dots = a.find(".."); dots != std::string::npos) {
+        } else if (dots < colon) {
+            range = true;
+            selected |= colon != std::string::npos;
             o.revs.push_back(dots == 0 ? "HEAD" : a.substr(0, dots));
             std::string rhs = a.substr(dots + 2);
             o.revs.push_back(rhs.empty() ? "HEAD" : rhs);
         } else {
+            selected |= colon != std::string::npos;
             o.revs.push_back(a);
         }
+    }
+    if (selected && (range || (o.board3d_mode ? o.revs.size() != 1 : o.revs.size() != 2) ||
+                     o.log_mode || o.render_mode || o.projects_mode || o.rewritten_mode || !o.merge_base.empty() ||
+                     !o.boards.empty())) {
+        std::cerr << "kigit: REV:PATH goes with two separate revision arguments (OLD NEW), or with --3d\n";
+        return 2;
+    }
+    if (!o.boards.empty() && (!positional.empty() || o.files_mode || o.log_mode || o.board3d_mode ||
+                              o.render_mode || o.projects_mode || o.rewritten_mode || !o.merge_base.empty())) {
+        std::cerr << "kigit: use --boards OLD NEW [-C DIR]\n";
+        return 2;
+    }
+    if (o.log_all && !o.log_branches.empty()) {
+        std::cerr << "kigit: --all and --branch cannot be combined\n";
+        return 2;
+    }
+    if (!o.log_mode && (o.log_all || !o.log_branches.empty())) {
+        std::cerr << "kigit: --all and --branch require --log\n";
+        return 2;
     }
     if (o.render_mode) return std::nullopt; // the board on disk: no revisions
     if (o.disk_mode && (!o.board3d_mode || !o.revs.empty())) {
