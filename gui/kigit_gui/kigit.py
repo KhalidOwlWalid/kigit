@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import logs
@@ -90,6 +90,11 @@ class Commit:
     pcb: bool  # changed the board
     sch: bool  # changed the schematic
     parent: str = ""  # first parent's hash ("" for the first commit)
+    parents: list[str] = field(default_factory=list)
+    graph: list[str] = field(default_factory=list)  # parents in the filtered history
+    refs: list[dict] = field(default_factory=list)
+    other_pcb: bool = False  # another board in the project changed
+    other_sch: bool = False  # another board's schematic changed
 
 
 @dataclass
@@ -99,6 +104,8 @@ class Local:
     pcb: bool
     sch: bool
     files: list[str]
+    other_pcb: bool = False  # another board in the project changed
+    other_sch: bool = False  # another board's schematic changed
 
 
 @dataclass
@@ -111,6 +118,8 @@ class History:
     local: Local
     head: str = ""        # HEAD's full hash
     user: str = ""        # git user.name in this repository ("" if unset)
+    branches: list[dict] = field(default_factory=list)
+    default_branch: str = ""
 
 
 @dataclass
@@ -133,14 +142,20 @@ async def projects(folder: str, depth: int = 2) -> list[Project]:
 
 
 async def history(project: str, max_count: int = 200, since: str = "", until: str = "",
-                  kicad_only: bool = False) -> History:
+                  kicad_only: bool = False, branches: str | list[str] | None = None) -> History:
     """The repository's commits, newest first, plus the uncommitted changes.
 
     max_count: at most this many (0 = all). since/until: date range ("" = open).
     kicad_only: only commits that changed the board or a schematic, searched
     through the whole history (following the project across folder renames).
+    branches: HEAD by default, "all" for all refs, or a list of ref names.
     """
     args = ["-C", project, "--log", "--max", str(max_count)]
+    if branches == "all":
+        args.append("--all")
+    elif isinstance(branches, list):
+        for branch in branches:
+            args += ["--branch", branch]
     if since:
         args += ["--since", since]
     if until:
@@ -158,7 +173,29 @@ async def history(project: str, max_count: int = 200, since: str = "", until: st
         local=Local(**data["local"]),
         head=data.get("head", ""),
         user=(data.get("user") or {}).get("name", ""),
+        branches=data.get("branches", []),
+        default_branch=data.get("default_branch", ""),
     )
+
+
+async def merge_base(project: str, a: str, b: str) -> str:
+    """The common ancestor of two revisions, or an empty string if unrelated."""
+    out, _ = await _run("-C", project, "--merge-base", a, b)
+    return json.loads(out)["base"]
+
+
+@dataclass
+class BoardFile:
+    path: str  # relative to the git root
+    old: bool
+    new: bool
+    status: str
+
+
+async def boards(project: str, a: str, b: str) -> list[BoardFile]:
+    """Boards on either side of a comparison, in path order."""
+    out, _ = await _run("-C", project, "--boards", a, b)
+    return [BoardFile(**row) for row in json.loads(out)["boards"]]
 
 
 @dataclass
@@ -247,7 +284,8 @@ async def diff_html(project: str, old: str, new: str, out_file: Path, silkscreen
     """Writes the diff viewer page for old..new to out_file. Returns kigit's warnings.
     silkscreen / source: kigit --silkscreen / --source."""
     extra = _view_options(silkscreen, source)
-    _, err = await _run("-C", project, "-n", "-q", *extra, "-o", str(out_file), f"{old}..{new}")
+    # The GUI has ordered the sides. REV:PATH needs separate arguments.
+    _, err = await _run("-C", project, "-n", "-q", *extra, "-o", str(out_file), "--no-swap", old, new)
     return [line.removeprefix("warning: ") for line in err.splitlines() if line.startswith("warning:")]
 
 
@@ -353,7 +391,7 @@ async def diff_json(project: str, old: str, new: str, out_file: Path) -> None:
     if old.startswith(DISK) and new.startswith(DISK):
         await _run("-n", "-q", "--json", "-o", str(out_file), "--files", old[len(DISK):], new[len(DISK):])
     else:
-        await _run("-C", project, "-n", "-q", "--json", "-o", str(out_file), f"{old}..{new}")
+        await _run("-C", project, "-n", "-q", "--json", "-o", str(out_file), "--no-swap", old, new)
 
 
 async def diff_files_html(old_board: str, new_board: str, out_file: Path, silkscreen: bool = False,

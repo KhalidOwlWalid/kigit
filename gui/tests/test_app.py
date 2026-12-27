@@ -87,6 +87,229 @@ async def test_lists_commits_with_working_tree_on_top(user: User, monkeypatch) -
     assert all(r["tip"] for r in rows)  # hover text with the full message
 
 
+@pytest.fixture
+def branched(tmp_path: Path, monkeypatch) -> Path:
+    """A newer, unmerged tip off main's parent. HEAD stays on main."""
+    from kigit_gui import sessions
+
+    monkeypatch.setattr(sessions, "path", lambda: tmp_path / "sessions.json")
+    project = make_fixture_repo(tmp_path / "repo")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2025-04-15T12:00:00")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2025-04-15T12:00:00")
+    side = git(project, "commit-tree", "main^{tree}", "-p", "main^", "-m", "Side work")
+    git(project, "branch", "side", side)
+    git(project, "update-ref", "refs/remotes/origin/main", "main")
+    git(project, "tag", "v1", "main")
+    return project
+
+
+async def test_all_branches_graph_and_compare(user: User, monkeypatch, branched: Path) -> None:
+    from kigit_gui import kigit, sessions
+
+    main = git(branched, "rev-parse", "main")
+    side = git(branched, "rev-parse", "side")
+    assert await kigit.merge_base(str(branched), main, side) == git(branched, "rev-parse", "main^")
+    h = await kigit.history(str(branched))
+    assert h.default_branch == "refs/remotes/origin/main" and side not in {c.hash for c in h.commits}
+    for tag in ("v2", "v3", "v4"):
+        git(branched, "tag", tag)
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("5 commits on all branches", retries=50)
+    rows = commit_table(user).rows
+    local, other, head, base = rows[:4]
+    assert [r["hash"] for r in rows[:3]] == ["LOCAL", side, main]
+    assert [r["graph"]["lane"] for r in rows[:4]] == [0, 1, 0, 0]
+    assert [r["hash"] for r in rows if r["head"]] == [main]
+    assert f"HEAD is {head['short']}: move project folder" in local["tip"]
+    assert local["graph"]["color"] == app.WORK_COLOR
+    assert head["graph"]["color"] == "#5898d4"
+    assert head["graph"]["lines"][0]["color"] == app.WORK_COLOR
+    assert base["graph"]["curves"][0]["color"] == other["graph"]["color"]
+    assert other["chips"] == [{"label": "side", "current": False, "kind": "branch"}]
+    assert head["chips"][0] == {"label": "main | origin", "current": True, "kind": "branch"}
+    assert head["chips"][1]["kind"] == "tag"
+    assert len(head["chips"]) == 3 and head["more"] == ["v3", "v4"]
+    await select(user, [other, head])
+    user.find(marker="compare-button").click()
+    await user.should_see(marker="viewer", retries=100)
+    last = sessions.load()[0].last
+    assert (last.old, last.new) == (main, side)
+
+
+async def test_compare_commit_with_default_branch_base(user: User, monkeypatch, branched: Path) -> None:
+    """Right-click a commit: compare it with where its branch left the
+    default branch (the merge base). A commit already on the default branch
+    is just told so; the working tree row has no merge base."""
+    from nicegui.events import GenericEventArguments, handle_event
+
+    from kigit_gui import kigit
+
+    base = git(branched, "rev-parse", "main^")
+    side = git(branched, "rev-parse", "side")
+    main = git(branched, "rev-parse", "main")
+    pairs = []
+
+    async def fake_diff_html(board, a, b, out, silkscreen=False, source=False):
+        pairs.append((a, b))
+        out.write_text("<!doctype html>", encoding="utf-8")
+        return []
+
+    monkeypatch.setattr(kigit, "diff_html", fake_diff_html)
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("5 commits on all branches", retries=50)
+    rows = commit_table(user).rows
+    local = rows[0]
+    side_row = next(r for r in rows if r["hash"] == side)
+    main_row = next(r for r in rows if r["hash"] == main)
+    table = commit_table(user)
+
+    def right_click(row: dict) -> None:
+        with user.client:
+            for listener in list(table._event_listeners.values()):  # noqa: SLF001
+                if listener.type == "rowContextmenu":
+                    handle_event(listener.handler, GenericEventArguments(sender=table, client=user.client,
+                                                                         args=[{}, row, 0]))
+
+    right_click(local)
+    assert not marked(user, "menu-merge-base").enabled
+    right_click(side_row)
+    item = marked(user, "menu-merge-base")
+    assert item.enabled
+    assert marked(user, "menu-merge-base-text").text == "Compare with where it left origin/main"
+    user.find(marker="menu-merge-base").click()
+    for _ in range(100):
+        if pairs:
+            break
+        await asyncio.sleep(0.1)
+    assert pairs == [(base, side)]
+
+    right_click(main_row)
+    assert marked(user, "menu-merge-base").enabled
+    user.find(marker="menu-merge-base").click()
+    await user.should_see(f"{main_row['short']} is already in origin/main")
+    await asyncio.sleep(0.2)
+    assert pairs == [(base, side)]
+
+
+async def test_typed_revisions_keep_their_order(user: User, monkeypatch, branched: Path) -> None:
+    """Old and New typed by hand: diverged ones stay as typed, whatever the
+    list's order; an ancestor typed as New is still the old one."""
+    from kigit_gui import kigit
+
+    base, side, main = (git(branched, "rev-parse", r) for r in ("main^", "side", "main"))
+    pairs = []
+
+    async def fake_diff_html(board, a, b, out, silkscreen=False, source=False):
+        pairs.append((a, b))
+        return []
+
+    monkeypatch.setattr(kigit, "diff_html", fake_diff_html)
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("5 commits on all branches", retries=50)
+    for old, new, want in ((side, main, (side, main)), (main, side, (main, side)), (main, base, (base, main))):
+        user.find(kind=ui.input, content="Old").clear().type(old)
+        user.find(kind=ui.input, content="New").clear().type(new)
+        user.find("Find manually").click()
+        for _ in range(100):
+            if pairs:
+                break
+            await asyncio.sleep(0.05)
+        assert pairs.pop() == want
+        await asyncio.sleep(0.1)
+
+
+async def test_branch_filter_and_reopen(user: User, monkeypatch, branched: Path) -> None:
+    from kigit_gui import sessions
+
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("5 commits on all branches", retries=50)
+    box = marked(user, "branch-filter")
+    assert list(box.options.values()) == ["All branches", "Current branch", "main", "side", "origin/main"]
+    with user.client:
+        box.value = [*box.value, "current"]
+    await user.should_see("4 commits on the current branch", retries=50)
+    assert box.value == ["current"]
+    assert not any(r["subject"] == "Side work" for r in commit_table(user).rows)
+    with user.client:
+        box.value = [*box.value, "refs/heads/side"]
+    await user.should_see("4 commits on side", retries=50)
+    assert box.value == ["refs/heads/side"]
+    rows = commit_table(user).rows
+    assert rows[1]["subject"] == "Side work" and not any(r["head"] for r in rows)
+    assert not rows[0]["graph"]["lines"]
+    await select(user, rows[1:3])
+    user.find(marker="compare-button").click()
+    await user.should_see(marker="viewer", retries=100)
+    assert sessions.load()[0].extra["branches"] == ["refs/heads/side"]
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("4 commits on side", retries=50)
+    box = marked(user, "branch-filter")
+    assert box.value == ["refs/heads/side"]
+    with user.client:
+        box.value = [*box.value, "refs/remotes/origin/main"]
+    await user.should_see("5 commits on side, origin/main", retries=50)
+    with user.client:
+        box.value = [*box.value, "all"]
+    await user.should_see("5 commits on all branches", retries=50)
+    assert box.value == ["all"]
+    with user.client:
+        box.value = ["refs/heads/main"]
+    await user.should_see("4 commits on main", retries=50)
+    with user.client:
+        box.value = []
+    await user.should_see("5 commits on all branches", retries=50)
+    assert box.value == ["all"]
+
+
+@pytest.mark.parametrize("keep_main", [False, True])
+async def test_missing_saved_branch_warns(user: User, monkeypatch, branched: Path, keep_main: bool) -> None:
+    from kigit_gui import notices, sessions
+
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("5 commits on all branches", retries=50)
+    picked = ["refs/heads/side"]
+    if keep_main:
+        picked.append("refs/heads/main")
+    with user.client:
+        marked(user, "branch-filter").value = picked
+    await user.should_see("5 commits on side, main" if keep_main else "4 commits on side", retries=50)
+    git(branched, "branch", "-D", "side")
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("4 commits on main" if keep_main else "4 commits on all branches", retries=50)
+    expected = ["refs/heads/main"] if keep_main else ["all"]
+    assert marked(user, "branch-filter").value == expected
+    assert marked(user, "branch-warning").visible
+    assert any(n.level == "warning" and "Branch side no longer exists" in n.title for n in notices.items)
+    assert sessions.load()[0].extra["branches"] == expected
+
+
+def test_graph_clips_extra_lanes_and_cycles_colors() -> None:
+    from kigit_gui.graph import Row
+
+    row = Row(8, 8, ((8, 8, 8), (10, 10, 12)), ((8, 10, 12),), 11)
+    cell = app.graph_cell(row, 11, 1, -1)
+    assert cell["color"] == "#5898d4"
+    assert "11 lanes" in cell["tip"]
+    assert len(cell["curves"]) == 1  # the line from the dot continues to the edge
+    assert len(cell["lines"]) == 2  # the extra lane through the row is skipped
+
+
+async def test_review_merge_uses_first_parent(user: User, monkeypatch, branched: Path) -> None:
+    from kigit_gui import sessions
+
+    main = git(branched, "rev-parse", "main")
+    git(branched, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    await open_at(user, monkeypatch, str(branched))
+    await user.should_see("Pick two commits on the left", retries=50)
+    merge = commit_table(user).rows[1]
+    assert merge["merge"] and merge["parent"] == main
+    await select(user, [merge])
+    user.find(marker="review-button").click()
+    await user.should_see(marker="review-summary", retries=100)
+    last = sessions.load()[0].last
+    assert (last.old, last.new) == (main, merge["hash"])
+
+
 async def test_finds_project_one_level_down(user: User, monkeypatch) -> None:
     await open_at(user, monkeypatch, str(Path(PROJECT).parent))
     await user.should_see("Pick two commits on the left", retries=50)
@@ -103,6 +326,59 @@ async def test_compare_needs_two_and_opens_schematic(user: User, monkeypatch) ->
     await user.should_see(marker="viewer", retries=100)  # shown once the diff is ready
     frame = user.find(marker="viewer").elements.pop()
     assert frame.props["src"].endswith("#sch")
+
+
+async def test_compare_puts_diverged_commits_in_list_order(user: User, monkeypatch, tmp_path: Path) -> None:
+    """Two commits on diverged branches are compared older first, in the
+    commit list's order (lower = older), whichever is clicked first."""
+    import subprocess
+
+    from kigit_gui import kigit
+
+    project = make_fixture_repo(tmp_path / "repo")
+    repo = project.parent
+
+    def run(*args: str, date: str) -> None:
+        env = dict(os.environ, GIT_AUTHOR_DATE=f"{date}T12:00:00", GIT_COMMITTER_DATE=f"{date}T12:00:00")
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
+
+    run("checkout", "-q", "-b", "side", "HEAD~1", date="2025-03-15")
+    (repo / "README.md").write_text("Side change.\n", encoding="utf-8")
+    run("add", "-A", date="2025-04-15")
+    run("commit", "-q", "-m", "side: change README", date="2025-04-15")
+    side = git(repo, "rev-parse", "HEAD")
+    run("checkout", "-q", "main", date="2025-04-16")
+    run("merge", "-q", "--no-ff", "-m", "merge side", "side", date="2025-05-01")
+    main_only = git(repo, "rev-parse", "main^1")
+
+    pairs = []
+    saved = []
+
+    async def fake_diff_html(board, a, b, out, silkscreen=False, source=False):
+        pairs.append((a, b))
+        out.write_text("<!doctype html>", encoding="utf-8")
+        saved.append(app.CACHE / out.name)  # written to a temp folder, then moved here
+        return []
+
+    monkeypatch.setattr(kigit, "diff_html", fake_diff_html)
+    await open_at(user, monkeypatch, str(project))
+    await user.should_see("Pick two commits on the left", retries=50)
+    rows = commit_table(user).rows
+    index = {r["hash"]: i for i, r in enumerate(rows)}
+    assert side in index and main_only in index
+    older, newer = (side, main_only) if index[side] > index[main_only] else (main_only, side)
+
+    for order in ([main_only, side], [side, main_only]):
+        before = len(pairs)
+        await select(user, [next(r for r in rows if r["hash"] == h) for h in order])
+        user.find("Compare").click()
+        for _ in range(100):
+            if len(pairs) > before:
+                break
+            await asyncio.sleep(0.1)
+        assert len(pairs) > before
+        assert pairs[-1] == (older, newer)  # older first: lower in the list
+        saved[-1].unlink(missing_ok=True)  # so the next click diffs again
 
 
 async def test_empty_folder_is_flagged(user: User, monkeypatch, tmp_path: Path) -> None:
@@ -274,11 +550,37 @@ async def test_several_projects_ask_which(user: User, monkeypatch, tmp_path: Pat
 async def test_find_only_board_or_schematic_commits(user: User, monkeypatch) -> None:
     await open_at(user, monkeypatch, PROJECT)
     await user.should_see("Pick two commits on the left", retries=50)
-    user.find("Only commits that changed the board or schematic").click()
+    user.find("Only commits that changed a board or schematic").click()
     user.find("Find").click()
-    await user.should_see("commits changed the board or schematic", retries=50)
+    await user.should_see("commits changed a board or schematic", retries=50)
     rows = commit_table(user).rows[1:]  # skip the working tree
     assert rows and all(r["pcb"] or r["sch"] for r in rows)
+
+
+async def test_other_board_changes_are_flagged(user: User, monkeypatch) -> None:
+    """A commit that changed only another board carries other_pcb, so its
+    PCB badge is dimmed; older data without the new fields still loads."""
+    from kigit_gui import kigit
+
+    real = kigit.history
+
+    async def fake_history(*args, **kwargs):
+        h = await real(*args, **kwargs)
+        c = h.commits[0]
+        c.pcb, c.sch, c.other_pcb, c.other_sch = False, False, True, False
+        return h
+
+    monkeypatch.setattr(kigit, "history", fake_history)
+    await open_at(user, monkeypatch, PROJECT)
+    await user.should_see("Pick two commits on the left", retries=50)
+    rows = commit_table(user).rows
+    first = rows[1]
+    assert first["pcb"] is False and first["other_pcb"] is True and first["other_sch"] is False
+    assert all(not r["other_pcb"] and not r["other_sch"] for r in rows[2:])
+    assert rows[0]["other_pcb"] is False and rows[0]["other_sch"] is False
+    c = kigit.Commit("h", "h", "2025-01-01", "a", "s", "", False, False)
+    local = kigit.Local(False, False, False, [])
+    assert (c.other_pcb, c.other_sch, local.other_pcb, local.other_sch) == (False,) * 4
 
 
 async def test_history_limit_and_dates() -> None:
@@ -1903,10 +2205,10 @@ async def test_wrap_messages(user: User, monkeypatch) -> None:
     assert "kigit-wrap" not in table.classes
     user.find(marker="wrap-messages").click()
     assert "kigit-wrap" in table.classes
-    assert [c["name"] for c in table.columns] == ["short", "tags", "subject"]  # date moved under the hash
+    assert [c["name"] for c in table.columns] == ["graph", "short", "tags", "subject"]  # date under the hash
     user.find(marker="wrap-messages").click()
     assert "kigit-wrap" not in table.classes
-    assert [c["name"] for c in table.columns] == ["short", "tags", "date", "subject"]
+    assert [c["name"] for c in table.columns] == ["graph", "short", "tags", "date", "subject"]
 
 
 async def _new_bom_job(user: User):
