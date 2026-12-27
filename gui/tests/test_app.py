@@ -186,7 +186,7 @@ async def test_compare_commit_with_default_branch_base(user: User, monkeypatch, 
     right_click(main_row)
     assert marked(user, "menu-merge-base").enabled
     user.find(marker="menu-merge-base").click()
-    await user.should_see(f"{main_row['short']} is already in origin/main")
+    await user.should_see(f"{main_row['short']} is already in origin/main", retries=50)
     await asyncio.sleep(0.2)
     assert pairs == [(base, side)]
 

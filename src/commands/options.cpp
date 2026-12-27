@@ -287,7 +287,10 @@ std::optional<int> parse_options(int argc, char** argv, Options& o) {
             std::error_code ec;
             fs::path base = expand_home(o.project_arg);
             if (fs::is_regular_file(base, ec)) base = base.parent_path();
-            if (fs::is_regular_file(base / expand_home(a), ec)) colon = std::string::npos;
+            // Windows drops "LOCAL:x/.." from a path before looking, so a ".."
+            // after the colon would find a file that isn't named like that.
+            if (a.find("..", colon) == std::string::npos && fs::is_regular_file(base / expand_home(a), ec))
+                colon = std::string::npos;
         }
         if (board_arg && colon == std::string::npos) {
             o.board_args.push_back(a);

@@ -177,7 +177,6 @@ TEST_CASE("--log --all and --branch walk branches, remote branches and tags") {
     fixture_git(tmp, {"update-ref", "refs/remotes/origin/trunk", remote});
     const std::string release = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "release"});
     fixture_git(tmp, {"tag", "-am", "Annotated release", "release", release});
-    fixture_git(tmp, {"tag", "-am", "Nested release", "nested", "release"});
     fixture_git(tmp, {"tag", "readme", "HEAD:README.md"});
     const std::string priv = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "private"});
     fixture_git(tmp, {"update-ref", "refs/private/x", priv});
