@@ -40,6 +40,6 @@ struct GitBoard {
     std::string root; // repository top level
     std::string rel;  // board path relative to root, with /
 };
-GitBoard git_board(const fs::path& project, const std::vector<std::string>& board_args);
+GitBoard git_board(const fs::path& project, const std::vector<std::string>& board_args, bool need_board = true);
 
 } // namespace kigit::cmd

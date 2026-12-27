@@ -17,6 +17,7 @@ bool is_board_name(std::string_view filename);
 // Folders never searched: hidden ones (.git, .kiri, .kigit), KiCad backups,
 // build output.
 bool is_skipped_dir(std::string_view dirname);
+bool is_in_skipped_dir(const std::string& rel);
 
 // The board text of one revision and where it came from.
 struct BoardSource {
@@ -31,6 +32,9 @@ struct BoardSource {
 // Contents of `rel` at `rev` (the working tree if rev.local), or nullopt.
 std::optional<std::string> read_board_at(const std::string& root, const std::string& rel,
                                          const git::Revision& rev);
+// An explicit board path must exist. For the default path, allow a rename search.
+std::optional<std::string> read_selected_board(const std::string& root, const std::string& fallback,
+                                               const git::Revision& rev);
 
 // Every board file path (from the repo root) in `rev`.
 std::vector<std::string> list_boards(const std::string& root, const git::Revision& rev);

@@ -92,9 +92,9 @@ bool unknown_option(const platform::RunResult& r) {
 // The revision's files kicad-cli needs, in a temporary copy of the repo
 // layout (so ${KIPRJMOD} model paths work): the board, its project file and
 // every 3D model file. Returns the board's path in the copy.
-fs::path checkout(const GitBoard& g, git::Revision& rev, const fs::path& dir, int major) {
-    std::string rel = g.rel;
-    std::optional<std::string> text = read_board_at(g.root, rel, rev);
+fs::path checkout(const GitBoard& g, const git::Revision& rev, const fs::path& dir, int major) {
+    std::string rel = rev.board_rel.empty() ? g.rel : rev.board_rel;
+    std::optional<std::string> text = read_selected_board(g.root, g.rel, rev);
     if (!text) {
         // Moved or renamed in this revision: the board most like the current one.
         std::optional<std::string> latest = read_disk(g.path);
@@ -114,9 +114,10 @@ fs::path checkout(const GitBoard& g, git::Revision& rev, const fs::path& dir, in
     std::string pro = fs::path(rel).replace_extension(".kicad_pro").generic_string();
     if (auto p = read(pro)) write_file(dir / pro, *p);
     int models = 0;
-    git::Revision listed = rev;
-    if (rev.local) listed = git::resolve(g.root, "HEAD"); // the working tree has HEAD's files (and edits)
-    for (const auto& f : git::list_files(g.root, listed)) {
+    auto files = rev.local && !rev.board_rel.empty()
+                     ? git::worktree_files(g.root)
+                     : git::list_files(g.root, rev.local ? git::resolve(g.root, "HEAD") : rev);
+    for (const auto& f : files) {
         if (!is_model_file(f)) continue;
         if (auto m = read(f)) {
             write_file(dir / f, *m);
@@ -188,13 +189,15 @@ int run_board3d(const Options& o, const fs::path& project) {
         fs::remove_all(tmp);
         input = checkout_disk(board, tmp, major);
     } else {
-        GitBoard g = git_board(project, o.board_args);
-        git::Revision rev = git::resolve(g.root, o.revs[0]);
+        GitBoard g = git_board(project, o.board_args, git::board_path_separator(o.revs[0]) == std::string::npos);
+        git::Revision rev = git::resolve_board(g.root, o.revs[0]);
+        fs::path board = rev.board_rel.empty() ? g.path : fs::path(g.root) / rev.board_rel;
         label = rev.short_hash;
-        out = o.output.empty() ? g.path.parent_path() / ".kigit" /
-                                     (g.path.stem().string() + "-" + rev.short_hash + ".glb")
+        out = o.output.empty() ? board.parent_path() / ".kigit" /
+                                     (board.stem().string() + "-" + rev.short_hash + ".glb")
                                : fs::path(expand_home(o.output));
-        if (rev.local && !fs::exists(g.path)) throw std::runtime_error(g.path.string() + " doesn't exist");
+        if (rev.local && rev.board_rel.empty() && !fs::exists(board))
+            throw std::runtime_error(board.string() + " doesn't exist");
         tmp = fs::temp_directory_path() /
               ("kigit-3d-" + std::to_string(platform::process_id()) + "-" + rev.short_hash);
         fs::remove_all(tmp);

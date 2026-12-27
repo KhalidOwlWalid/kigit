@@ -46,14 +46,16 @@ int run_diff(const Options& o, const fs::path& project) {
         old_text = git::read_file("", "", old_rev);
         new_text = git::read_file("", "", new_rev);
     } else {
-        GitBoard g = git_board(project, o.board_args);
+        bool need_board = git::board_path_separator(o.revs[0]) == std::string::npos ||
+                          git::board_path_separator(o.revs[1]) == std::string::npos;
+        GitBoard g = git_board(project, o.board_args, need_board);
         board_path = g.path;
         repo_root = g.root;
         const std::string& root = g.root;
         const std::string& rel = g.rel;
 
-        old_rev = git::resolve(root, o.revs[0]);
-        new_rev = git::resolve(root, o.revs[1]);
+        old_rev = git::resolve_board(root, o.revs[0]);
+        new_rev = git::resolve_board(root, o.revs[1]);
         if (o.swap && old_rev.hash != new_rev.hash && git::is_ancestor(root, new_rev, old_rev)) {
             std::swap(old_rev, new_rev);
             if (!o.quiet)
@@ -63,8 +65,9 @@ int run_diff(const Options& o, const fs::path& project) {
         }
 
         t0 = std::chrono::steady_clock::now();
-        std::optional<std::string> old_exact = read_board_at(root, rel, old_rev);
-        std::optional<std::string> new_exact = read_board_at(root, rel, new_rev);
+        const bool old_selected = !old_rev.board_rel.empty(), new_selected = !new_rev.board_rel.empty();
+        std::optional<std::string> old_exact = read_selected_board(root, rel, old_rev);
+        std::optional<std::string> new_exact = read_selected_board(root, rel, new_rev);
 
         // If the board isn't at `rel` in a revision (moved or renamed),
         // look for the board there that best matches the latest version:
@@ -73,7 +76,8 @@ int run_diff(const Options& o, const fs::path& project) {
         auto get_reference = [&]() -> const Board& {
             if (!reference) {
                 std::optional<std::string> latest = read_disk(board_path);
-                if (!latest) latest = new_exact ? new_exact : old_exact;
+                if (!latest) latest = new_selected ? read_board_at(root, rel, new_rev) : new_exact;
+                if (!latest) latest = old_selected ? read_board_at(root, rel, old_rev) : old_exact;
                 if (!latest)
                     throw std::runtime_error(rel + " doesn't exist on disk, at " + old_rev.short_hash +
                                              " or at " + new_rev.short_hash +
@@ -84,7 +88,7 @@ int run_diff(const Options& o, const fs::path& project) {
         };
         auto take = [&](std::optional<std::string>& exact, git::Revision& rev) -> std::string {
             if (exact) {
-                rev.board_rel = rel;
+                if (rev.board_rel.empty()) rev.board_rel = rel;
                 return *exact; // copy: it may still be needed as the reference
             }
             BoardSource src = find_similar_board(root, rel, rev, get_reference());
@@ -101,10 +105,11 @@ int run_diff(const Options& o, const fs::path& project) {
         old_text = take(old_exact, old_rev);
         new_text = take(new_exact, new_rev);
 
-        if (old_rev.board_rel != new_rev.board_rel)
+        if (!old_selected && !new_selected && old_rev.board_rel != new_rev.board_rel)
             warnings.push_back("the board was moved or renamed: " + old_rev.board_rel + " (" + old_rev.short_hash +
                                ") -> " + new_rev.board_rel + " (" + new_rev.short_hash + ")");
         file = fs::path(new_rev.board_rel).filename().string();
+        if (new_selected) board_path = fs::path(root) / new_rev.board_rel;
     }
     for (const auto& w : warnings) warn(w);
 

@@ -20,6 +20,8 @@ struct Options {
     bool log_mode = false;               // --log
     git::LogQuery log_query;
     bool log_kicad_only = false;
+    bool log_all = false;
+    std::vector<std::string> log_branches;
     bool projects_mode = false;          // --projects
     int projects_depth = 2;
     bool rewritten_mode = false;         // --rewritten
@@ -27,6 +29,8 @@ struct Options {
     bool disk_mode = false;              // --3d --disk BOARD: the board file on disk, no git
     bool render_mode = false;            // --render
     std::vector<std::string> rewritten;  // its commit hashes
+    std::vector<std::string> merge_base; // --merge-base A B
+    std::vector<std::string> boards;     // --boards OLD NEW
     std::string netlist_file;            // --check-netlist
 
     Options() { log_query.max_count = 2000; }

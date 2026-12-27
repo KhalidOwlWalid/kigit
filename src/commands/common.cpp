@@ -121,8 +121,12 @@ fs::path project_dir(Options& o) {
     return project;
 }
 
-GitBoard git_board(const fs::path& project, const std::vector<std::string>& board_args) {
+GitBoard git_board(const fs::path& project, const std::vector<std::string>& board_args, bool need_board) {
     GitBoard g;
+    if (!need_board && board_args.empty()) {
+        g.root = git::toplevel(project.string());
+        return g;
+    }
     g.path = board_args.empty() ? find_board(project) : board_from_arg(board_args[0], project);
     // The board's folder may not exist (moved, or a path from an old commit).
     fs::path existing = fs::is_directory(g.path.parent_path()) ? g.path.parent_path() : project;

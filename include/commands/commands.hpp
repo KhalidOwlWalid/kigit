@@ -11,8 +11,12 @@ namespace kigit::cmd {
 int run_diff(const Options& o, const std::filesystem::path& project);
 // `kigit --log`: the project's history as JSON.
 int run_history(const Options& o, const std::filesystem::path& project);
+// `kigit --boards OLD NEW`: board paths and content changes as JSON.
+int run_boards(const Options& o, const std::filesystem::path& project);
 // `kigit --rewritten HASH...`: where rewritten commits went, as JSON.
 int run_rewritten(const Options& o, const std::filesystem::path& project);
+// `kigit --merge-base A B`: the common ancestor as JSON.
+int run_merge_base(const Options& o, const std::filesystem::path& project);
 // `kigit --3d [REV]`: the board as a 3D model (.glb), made by kicad-cli.
 int run_board3d(const Options& o, const std::filesystem::path& project);
 // `kigit --render -o board.png`: a picture of the board on disk, by kicad-cli.

@@ -44,6 +44,8 @@ int run(int argc, char** argv) {
         fs::path project = cmd::project_dir(o);
         if (o.projects_mode) return cmd::run_projects(project, o.projects_depth);
         if (o.rewritten_mode) return cmd::run_rewritten(o, project);
+        if (!o.merge_base.empty()) return cmd::run_merge_base(o, project);
+        if (!o.boards.empty()) return cmd::run_boards(o, project);
         if (o.board3d_mode) return cmd::run_board3d(o, project);
         if (o.render_mode) return cmd::run_render(o, project);
         if (o.log_mode && !o.files_mode) return cmd::run_history(o, project);

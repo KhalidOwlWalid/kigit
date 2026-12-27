@@ -20,6 +20,13 @@ json parse(const RunResult& r) {
     return json::parse(r.out);
 }
 
+std::string fixture_git(const TempDir& tmp, std::vector<std::string> args) {
+    args.insert(args.begin(), {"git", "-C", tmp.path().string()});
+    auto r = kigit::platform::run(args, true);
+    REQUIRE_MESSAGE(r.ok, r.err);
+    return r.out.substr(0, r.out.find_first_of("\r\n"));
+}
+
 } // namespace
 
 TEST_SUITE("cli") {
@@ -29,6 +36,11 @@ TEST_CASE("--version and --help") {
     RunResult help = run_kigit("--help");
     CHECK(help.code == 0);
     CHECK(help.out.find("--kicad-only") != std::string::npos);
+    CHECK(help.out.find("--all") != std::string::npos);
+    CHECK(help.out.find("--branch REF") != std::string::npos);
+    CHECK(help.out.find("--merge-base A B") != std::string::npos);
+    CHECK(help.out.find("--boards OLD NEW") != std::string::npos);
+    CHECK(help.out.find("REV:PATH") != std::string::npos);
 }
 
 TEST_CASE("--projects finds the project up to --depth levels down") {
@@ -51,7 +63,7 @@ TEST_CASE("--projects finds the project up to --depth levels down") {
     CHECK(loose["projects"][0]["git"] == false);
 }
 
-TEST_CASE("--log: all commits, tags, filters and the renamed folder") {
+TEST_CASE("--log: HEAD's commits, filters and the renamed folder") {
     TempDir tmp;
     make_fixture_repo(tmp.path());
     std::string board = quote((tmp / "board/demo.kicad_pcb").string());
@@ -67,13 +79,23 @@ TEST_CASE("--log: all commits, tags, filters and the renamed folder") {
     CHECK(log["commits"][2]["pcb"] == false);
     CHECK(log["commits"][3]["pcb"] == true); // v1, in the old hw/ folder
     CHECK(log["commits"][3]["sch"] == true);
+    CHECK(log["commits"][0]["other_pcb"] == false);
+    CHECK(log["commits"][0]["other_sch"] == false);
     CHECK(log["commits"][0]["parent"] == log["commits"][1]["hash"]);
+    CHECK(log["commits"][0]["parents"] == json::array({log["commits"][1]["hash"]}));
+    CHECK(log["commits"][0]["graph"] == log["commits"][0]["parents"]);
     CHECK(log["commits"][3]["parent"] == "");
+    CHECK(log["commits"][3]["parents"] == json::array());
+    CHECK(log["commits"][3]["graph"] == json::array());
     CHECK(log["user"]["name"] == "kigit tests"); // from the repo's git config
     CHECK(log["head"] == log["commits"][0]["hash"]);
 
     json kicad = parse(run_kigit("--log --kicad-only --max 0 -C " + board));
-    CHECK(kicad["commits"].size() == 3);
+    REQUIRE(kicad["commits"].size() == 3);
+    CHECK(kicad["total"] == 3);
+    CHECK(kicad["commits"][1]["parent"] == log["commits"][2]["hash"]);
+    CHECK(kicad["commits"][1]["parents"] == json::array({log["commits"][2]["hash"]}));
+    CHECK(kicad["commits"][1]["graph"] == json::array({log["commits"][3]["hash"]}));
 
     json limited = parse(run_kigit("--log --max 2 -C " + board));
     CHECK(limited["commits"].size() == 2);
@@ -88,6 +110,322 @@ TEST_CASE("--log: all commits, tags, filters and the renamed folder") {
     json dirty = parse(run_kigit("--log -C " + board));
     CHECK(dirty["local"]["dirty"] == true);
     CHECK(dirty["local"]["pcb"] == true);
+}
+
+TEST_CASE("--log flags open and other boards and their schematics") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    auto commit = [&](const std::string& subject) {
+        fixture_git(tmp, {"add", "-A"});
+        fixture_git(tmp, {"commit", "-qm", subject});
+    };
+    auto flags = [](const json& c, bool pcb, bool sch, bool other_pcb, bool other_sch) {
+        CAPTURE(c);
+        CHECK(c["pcb"] == pcb);
+        CHECK(c["sch"] == sch);
+        CHECK(c["other_pcb"] == other_pcb);
+        CHECK(c["other_sch"] == other_sch);
+    };
+
+    write_text(tmp / "board/study/sub/sheet.kicad_sch", "open sheet\n");
+    commit("open sheet");
+    write_text(tmp / "board/study/run.kicad_pcb", "nested board\n");
+    write_text(tmp / "board/alternate.kicad_pcb", "alternate board\n");
+    commit("other boards");
+    write_text(tmp / "board/study/sub/sheet.kicad_sch", "nested sheet\n");
+    write_text(tmp / "board/study/run.kicad_pcb", "nested board changed\n");
+    commit("nested changes");
+    write_text(tmp / "board/alternate.kicad_pcb", "alternate board changed\n");
+    write_text(tmp / "board/alternate.kicad_sch", "alternate schematic\n");
+    commit("same folder changes");
+    write_text(tmp / "board/demo.kicad_sch", "open schematic\n");
+    write_text(tmp / "board/study/sub/sheet.kicad_sch", "nested sheet changed\n");
+    commit("both schematics");
+
+    std::string cmd = "--log --no-log -C " + quote((tmp / "board/demo.kicad_pcb").string());
+    auto log = parse(run_kigit(cmd + " --kicad-only --max 5"));
+    REQUIRE(log["commits"].size() == 5);
+    CHECK(log["total"] == 8);
+    flags(log["commits"][0], false, true, false, true);
+    flags(log["commits"][1], false, false, true, true);
+    flags(log["commits"][2], false, false, true, true);
+    flags(log["commits"][3], false, false, true, false);
+    flags(log["commits"][4], false, true, false, false);
+
+    write_text(tmp / "board/alternate.kicad_sch", "local change\n");
+    write_text(tmp / "board/new/deeper/new.kicad_pcb", "untracked board\n");
+    write_text(tmp / "board/new/deeper/sub/sheet.kicad_sch", "untracked sheet\n");
+    write_text(tmp / "board/.history/demo.kicad_sch", "skipped\n");
+    auto local = parse(run_kigit(cmd + " --max 1"))["local"];
+    REQUIRE(local["files"].size() == 3);
+    flags(local, false, false, true, true);
+}
+
+TEST_CASE("--log --all and --branch walk branches, remote branches and tags") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    const std::string dir = " --no-log -C " + quote(tmp.path().string());
+    const std::string main = fixture_git(tmp, {"rev-parse", "HEAD"});
+    fixture_git(tmp, {"checkout", "-q", "-b", "redesign", "HEAD~1"});
+    fixture_git(tmp, {"mv", "hw", "prototype"});
+    fixture_git(tmp, {"commit", "-qm", "move to prototype"});
+    fixture_git(tmp, {"mv", "prototype", "redesign"});
+    fixture_git(tmp, {"commit", "-qm", "move the branch board"});
+    const std::string branch = fixture_git(tmp, {"rev-parse", "HEAD"});
+    fixture_git(tmp, {"checkout", "-q", "main"});
+    const std::string remote = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote"});
+    fixture_git(tmp, {"update-ref", "refs/remotes/origin/trunk", remote});
+    const std::string release = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "release"});
+    fixture_git(tmp, {"tag", "-am", "Annotated release", "release", release});
+    fixture_git(tmp, {"tag", "-am", "Nested release", "nested", "release"});
+    fixture_git(tmp, {"tag", "readme", "HEAD:README.md"});
+    const std::string priv = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "private"});
+    fixture_git(tmp, {"update-ref", "refs/private/x", priv});
+    fixture_git(tmp, {"symbolic-ref", "refs/remotes/mirror/HEAD", "refs/private/x"});
+    write_text(tmp / "README.md", "stash this\n");
+    fixture_git(tmp, {"stash", "push", "-qm", "hidden"});
+    const std::string stash = fixture_git(tmp, {"rev-parse", "refs/stash"});
+
+    auto hashes = [](const json& log) {
+        std::set<std::string> result;
+        for (const auto& c : log["commits"]) result.insert(c["hash"].get<std::string>());
+        return result;
+    };
+    json normal = parse(run_kigit("--log" + dir));
+    CHECK(normal["total"] == 4);
+    CHECK_FALSE(hashes(normal).contains(branch));
+    CHECK(normal["default_branch"] == "refs/heads/main");
+    CHECK(normal["branches"].size() == 4);
+
+    fixture_git(tmp, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"});
+    json all = parse(run_kigit("--log --all" + dir));
+    auto walked = hashes(all);
+    CHECK(all["total"] == 8);
+    CHECK(walked.size() == 8);
+    CHECK(walked.contains(branch));
+    CHECK(walked.contains(remote));
+    CHECK(walked.contains(release));
+    CHECK_FALSE(walked.contains(priv));
+    CHECK_FALSE(walked.contains(stash));
+    CHECK(all["default_branch"] == "refs/remotes/origin/trunk");
+
+    const json main_ref{{"name", "main"}, {"full", "refs/heads/main"}, {"kind", "branch"}};
+    const json remote_ref{{"name", "origin/trunk"}, {"full", "refs/remotes/origin/trunk"}, {"kind", "remote"}};
+    const json tag_ref{{"name", "release"}, {"full", "refs/tags/release"}, {"kind", "tag"}};
+    for (const auto& c : all["commits"]) {
+        if (c["hash"] == main) CHECK(c["refs"] == json::array({main_ref}));
+        if (c["hash"] == remote) CHECK(c["refs"] == json::array({remote_ref}));
+        if (c["hash"] == release) CHECK(c["refs"] == json::array({tag_ref}));
+    }
+    REQUIRE(all["branches"].size() == 4);
+    json main_branch = main_ref;
+    main_branch["hash"] = main;
+    main_branch["current"] = true;
+    CHECK(all["branches"][0] == main_branch);
+    for (const auto& ref : all["branches"]) {
+        CHECK(ref["current"] == (ref["hash"] == main));
+        if (ref["kind"] == "tag") CHECK(ref["hash"] == release);
+    }
+
+    json only = parse(run_kigit("--log --branch redesign" + dir));
+    CHECK(only["total"] == 5);
+    CHECK(hashes(only).contains(branch));
+    CHECK_FALSE(hashes(only).contains(main));
+    CHECK_FALSE(hashes(only).contains(remote));
+    CHECK(only["branches"] == all["branches"]);
+    json many = parse(run_kigit("--log --branch refs/heads/redesign --branch origin/trunk --branch refs/tags/release --max 1" + dir));
+    CHECK(many["total"] == 8);
+    CHECK(many["commits"].size() == 1);
+
+    json kicad = parse(run_kigit("--log --branch redesign --kicad-only" + dir));
+    REQUIRE(kicad["commits"].size() == 4);
+    CHECK(kicad["folders"] == json::array({"board", "hw", "prototype", "redesign"}));
+    CHECK(kicad["commits"][0]["hash"] == branch);
+    CHECK(kicad["commits"][0]["pcb"] == true);
+    CHECK(kicad["commits"][0]["sch"] == true);
+
+    const std::string detached = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "detached"});
+    fixture_git(tmp, {"checkout", "-q", "--detach", detached});
+    json detached_log = parse(run_kigit("--log --all" + dir));
+    CHECK(detached_log["head"] == detached);
+    CHECK(detached_log["total"] == 9);
+    CHECK(hashes(detached_log).contains(detached));
+    for (const auto& ref : detached_log["branches"]) CHECK(ref["current"] == false);
+
+    fixture_git(tmp, {"update-ref", "refs/remotes/origin/main", remote});
+    fixture_git(tmp, {"update-ref", "refs/remotes/origin/master", remote});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/remotes/origin/trunk");
+    fixture_git(tmp, {"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/remotes/origin/main");
+    fixture_git(tmp, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/missing"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/remotes/origin/main");
+    fixture_git(tmp, {"update-ref", "-d", "refs/remotes/origin/main"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/remotes/origin/master");
+    fixture_git(tmp, {"update-ref", "-d", "refs/remotes/origin/master"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/heads/main");
+    fixture_git(tmp, {"branch", "master", main});
+    fixture_git(tmp, {"branch", "-d", "main"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/heads/master");
+    fixture_git(tmp, {"branch", "-d", "master"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "");
+    fixture_git(tmp, {"checkout", "-q", "redesign"});
+    CHECK(parse(run_kigit("--log" + dir))["default_branch"] == "refs/heads/redesign");
+}
+
+TEST_CASE("--log --all runs no more git commands with 60 extra branches than with two") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    auto add_branches = [&](int first, int last) {
+        for (int i = first; i <= last; ++i) {
+            std::string name = "topic-" + std::to_string(i);
+            auto hash = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name});
+            fixture_git(tmp, {"update-ref", "refs/heads/" + name, hash});
+        }
+    };
+    TempDir logs;
+    auto git_commands = [&](int branches) {
+        auto file = logs / (std::to_string(branches) + ".log");
+        auto out = parse(run_kigit("--log --all --log-level debug --log-file " + quote(file.string()) +
+                                   " -C " + quote(tmp.path().string())));
+        CHECK(out["total"] == branches + 4);
+        CHECK(out["branches"].size() == static_cast<size_t>(branches + 1));
+        auto session = read_text(file);
+        int count = 0;
+        for (size_t pos = 0; (pos = session.find("[debug] $ git -C ", pos)) != std::string::npos; ++pos) ++count;
+        return count;
+    };
+    add_branches(1, 2);
+    int two = git_commands(2);
+    REQUIRE(two > 0);
+    add_branches(3, 60);
+    CHECK(git_commands(60) <= two);
+}
+
+TEST_CASE("--log keeps real merge parents and links across hidden merges") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    const std::string dir = " --no-log -C " + quote(tmp.path().string());
+    const fs::path board = tmp / "board/demo.kicad_pcb";
+    const std::string original = fixture_git(tmp, {"rev-parse", "HEAD"});
+    write_text(board, read_text(board) + "\n");
+    fixture_git(tmp, {"commit", "-qam", "first board edit"});
+    const std::string first = fixture_git(tmp, {"rev-parse", "HEAD"});
+    const std::string side = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", original, "-m", "side board edit"});
+    fixture_git(tmp, {"branch", "side", side});
+    const std::string merge = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", first, "-p", side, "-m", "merge"});
+    fixture_git(tmp, {"update-ref", "refs/heads/main", merge});
+    write_text(board, read_text(board) + "\n");
+    fixture_git(tmp, {"commit", "-qam", "another board edit"});
+
+    json all = parse(run_kigit("--log" + dir));
+    REQUIRE(all["commits"].size() == 8);
+    CHECK(all["commits"][1]["hash"] == merge);
+    CHECK(all["commits"][1]["parent"] == first);
+    CHECK(all["commits"][1]["parents"] == json::array({first, side}));
+    CHECK(all["commits"][1]["graph"] == json::array({first, side}));
+
+    json kicad = parse(run_kigit("--log --kicad-only --max 2" + dir));
+    REQUIRE(kicad["commits"].size() == 2);
+    CHECK(kicad["total"] == 6);
+    CHECK(kicad["commits"][0]["parent"] == merge);
+    CHECK(kicad["commits"][0]["graph"] == json::array({first, side}));
+}
+
+TEST_CASE("--log uses date order, keeping a backdated child ahead of its parent") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    const std::string dir = " --no-log -C " + quote(tmp.path().string());
+    const std::string parent = fixture_git(tmp, {"rev-parse", "HEAD"});
+    kigit::platform::set_env("GIT_COMMITTER_DATE", "2025-02-15T12:00:00");
+    fixture_git(tmp, {"commit", "-q", "--allow-empty", "-m", "backdated child"});
+    const std::string child = fixture_git(tmp, {"rev-parse", "HEAD"});
+    kigit::platform::set_env("GIT_COMMITTER_DATE", "2025-04-15T12:00:00");
+    const std::string newer = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", parent, "-m", "newer tip"});
+    fixture_git(tmp, {"branch", "other", newer});
+
+    json log = parse(run_kigit("--log --all" + dir));
+    REQUIRE(log["commits"].size() == 6);
+    CHECK(log["commits"][0]["hash"] == newer);
+    CHECK(log["commits"][1]["hash"] == child);
+    CHECK(log["commits"][2]["hash"] == parent);
+}
+
+TEST_CASE("--merge-base finds the common ancestor of diverged branches") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    const std::string dir = " --no-log -C " + quote(tmp.path().string());
+    const std::string fork = fixture_git(tmp, {"rev-parse", "HEAD~1"});
+    const std::string side = fixture_git(tmp, {"commit-tree", "HEAD~1^{tree}", "-p", fork, "-m", "side"});
+    fixture_git(tmp, {"branch", "side", side});
+    const std::string orphan = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-m", "unrelated"});
+    fixture_git(tmp, {"branch", "unrelated", orphan});
+    CHECK(parse(run_kigit("--merge-base main refs/heads/side" + dir))["base"] == fork);
+    CHECK(parse(run_kigit("--merge-base main unrelated" + dir))["base"] == "");
+    for (const auto& command : {"--merge-base missing main", "--merge-base main missing"}) {
+        RunResult bad = run_kigit(command + dir);
+        CHECK(bad.code != 0);
+        CHECK(bad.out.empty());
+        CHECK(bad.err.find("unknown revision 'missing'") != std::string::npos);
+    }
+}
+
+TEST_CASE("--log --branch follows a board that a merge commit renamed") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    const std::string head = fixture_git(tmp, {"rev-parse", "HEAD"});
+    const std::string other = fixture_git(tmp, {"commit-tree", "HEAD^{tree}", "-p", head, "-m", "other"});
+    fixture_git(tmp, {"mv", "board", "proto"});
+    const std::string moved = fixture_git(tmp, {"write-tree"});
+    const std::string merge = fixture_git(tmp, {"commit-tree", moved, "-p", head, "-p", other, "-m", "merge and move"});
+    write_text(tmp / "proto/demo.kicad_pcb", "(kicad_pcb)");
+    fixture_git(tmp, {"add", "-A"});
+    const std::string edited = fixture_git(tmp, {"write-tree"});
+    const std::string edit = fixture_git(tmp, {"commit-tree", edited, "-p", merge, "-m", "edit it there"});
+    fixture_git(tmp, {"branch", "side", edit});
+    fixture_git(tmp, {"reset", "-q", "--hard", head});
+
+    json log = parse(run_kigit("--log --branch side --kicad-only --no-log -C " + quote((tmp / "board").string())));
+    CHECK(log["commits"][0]["hash"] == edit);
+    CHECK(log["commits"][0]["pcb"] == true);
+}
+
+TEST_CASE("--boards: a board checked out with Windows line endings is the same board") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    fixture_git(tmp, {"config", "core.autocrlf", "true"});
+    fs::remove(tmp / "board/demo.kicad_pcb");
+    fixture_git(tmp, {"checkout", "-q", "--", "board/demo.kicad_pcb"});
+    json out = parse(run_kigit("--boards HEAD LOCAL --no-log -C " + quote(tmp.path().string())));
+    REQUIRE(out["boards"].size() == 1);
+    CHECK(out["boards"][0]["status"] == "same");
+}
+
+TEST_CASE("--log copes with a branch name that isn't UTF-8") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    // Written straight into packed-refs: not every file system takes such a file name.
+    write_text(tmp / ".git/packed-refs", fixture_git(tmp, {"rev-parse", "HEAD"}) + " refs/heads/topic/\xff\n");
+    json log = parse(run_kigit("--log --no-log -C " + quote(tmp.path().string())));
+    CHECK(log["commits"].size() == 4);
+    CHECK(log["branches"].size() == 2);
+}
+
+TEST_CASE("--log reports bad refs and conflicting range options") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    const std::string dir = " --no-log -C " + quote(tmp.path().string());
+    RunResult unknown = run_kigit("--log --branch HEAD~1" + dir);
+    CHECK(unknown.code != 0);
+    CHECK(unknown.out.empty());
+    CHECK(unknown.err.find("unknown branch or tag ref 'HEAD~1'") != std::string::npos);
+    RunResult dash = run_kigit("--log --branch --remotes" + dir);
+    CHECK(dash.code != 0);
+    CHECK(dash.out.empty());
+    CHECK(dash.err.find("invalid branch or tag ref '--remotes'") != std::string::npos);
+    RunResult both = run_kigit("--log --branch main --all" + dir);
+    CHECK(both.code == 2);
+    CHECK(both.out.empty());
+    CHECK(both.err.find("--all and --branch cannot be combined") != std::string::npos);
 }
 
 TEST_CASE("kigit bom: the working tree, a commit, CSV and JSON") {
@@ -431,6 +769,27 @@ TEST_CASE("--3d and --render with KiCad 8 (or an older kicad-cli)") {
     CHECK(old.err.find("saved by a newer KiCad (file version 20241229)") != std::string::npos);
     kigit::platform::set_env("KIGIT_KICAD_CLI", "");
 }
+
+TEST_CASE("--3d selects the exact board with REV:PATH") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    write_text(tmp / "study/local board.kicad_pcb", read_text(fixture("v2/demo.kicad_pcb")));
+    fs::path bin = tmp / "cli";
+    fs::create_directories(bin);
+    kigit::platform::set_env("KIGIT_KICAD_CLI", fake_kicad_cli(bin, "10.0.0").string());
+    std::string cmd = "--3d --no-log -C " + quote((tmp / "board").string()) + " -o " + quote((tmp / "b.glb").string());
+    auto historical = run_kigit(cmd + " HEAD~1:hw/demo.kicad_pcb");
+    auto local = run_kigit(cmd + " " + quote("LOCAL:study/local board.kicad_pcb"));
+    auto missing = run_kigit(cmd + " HEAD:hw/demo.kicad_pcb");
+    kigit::platform::set_env("KIGIT_KICAD_CLI", "");
+    CHECK_MESSAGE(historical.code == 0, historical.err);
+    CHECK_MESSAGE(local.code == 0, local.err);
+    CHECK(missing.code == 1);
+    CHECK(missing.err.find("does not exist or cannot be read at HEAD:hw/demo.kicad_pcb") != std::string::npos);
+    auto calls = read_text(bin / "calls.log");
+    CHECK(calls.find("/hw/demo.kicad_pcb") != std::string::npos);
+    CHECK(calls.find("/study/local board.kicad_pcb") != std::string::npos);
+}
 #endif
 
 #ifndef _WIN32
@@ -538,7 +897,11 @@ TEST_CASE("--render: a picture of the board on disk, by kicad-cli") {
 TEST_CASE("kigit example: the example project's history, the same everywhere") {
     TempDir tmp;
     std::string dir = (tmp / "ex").string();
+    const fs::path examples = fs::path(KIGIT_FIXTURES) / ".." / ".." / "examples";
+    kigit::platform::set_env("KIGIT_EXAMPLES_DIR", examples.string());
     RunResult made = run_kigit("example " + quote(dir));
+    RunResult repeated = run_kigit("example " + quote(dir));
+    kigit::platform::set_env("KIGIT_EXAMPLES_DIR", "");
     INFO("stderr: " << made.err);
     REQUIRE(made.code == 0);
     CHECK(made.out.find("hardware") != std::string::npos); // the project folder
@@ -556,7 +919,8 @@ TEST_CASE("kigit example: the example project's history, the same everywhere") {
     CHECK(review.find("{{") == std::string::npos);
     CHECK(review.find(run("git -C " + quote(dir) + " rev-parse HEAD~3").out.substr(0, 40)) != std::string::npos);
     // Not over an existing project.
-    CHECK(run_kigit("example " + quote(dir)).code == 1);
+    CHECK(repeated.code == 1);
+    CHECK(repeated.err.find("already exists") != std::string::npos);
 }
 
 TEST_CASE("kigit example: a CRLF checkout (git on Windows) gives the same commits") {
@@ -682,6 +1046,149 @@ TEST_CASE("revisions given newest-first are swapped") {
     json d = parse(run_kigit("-n --json -o - -C " + board + " HEAD..HEAD~3"));
     CHECK(d["meta"]["old"]["subject"] == "v1: first board");
     CHECK(d["meta"]["new"]["subject"] == "move project folder");
+}
+
+TEST_CASE("REV:PATH chooses each board and schematic, and follows the revision order") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    write_text(tmp / "board/trial.kicad_pcb", read_text(fixture("v1/demo.kicad_pcb")));
+    write_text(tmp / "board/trial.kicad_sch", read_text(fixture("v1/demo.kicad_sch")));
+    fixture_git(tmp, {"add", "board"});
+    fixture_git(tmp, {"commit", "-qm", "trial board"});
+    std::string cmd = "-n --no-log --json -C " + quote((tmp / "board").string());
+    auto same = parse(run_kigit(cmd + " -o - --source --silkscreen HEAD:board/trial.kicad_pcb HEAD:board/demo.kicad_pcb"));
+    CHECK(same["meta"]["old"]["path"] == "board/trial.kicad_pcb");
+    CHECK(same["meta"]["new"]["path"] == "board/demo.kicad_pcb");
+    CHECK(same["meta"]["old"]["hash"] == same["meta"]["new"]["hash"]);
+    CHECK(same["schematic"]["old"].is_object());
+    CHECK(same["schematic"]["new"].is_object());
+    CHECK(std::any_of(same["schematic_diff"]["symbols"].begin(), same["schematic_diff"]["symbols"].end(),
+                      [](const json& s) { return s["ref_after"] == "C1" && s["status"] == "added"; }));
+    CHECK(same["src"].size() > 0);
+    CHECK(same["silk"].size() > 0);
+    CHECK(same["meta"]["warnings"].empty());
+
+    std::string newest_first = " HEAD:board/trial.kicad_pcb HEAD~2:hw/demo.kicad_pcb";
+    auto swapped = parse(run_kigit(cmd + " -o -" + newest_first));
+    CHECK(swapped["meta"]["old"]["path"] == "hw/demo.kicad_pcb");
+    CHECK(swapped["meta"]["new"]["path"] == "board/trial.kicad_pcb");
+    auto ordered = parse(run_kigit("--no-log --json --no-swap -o -" + newest_first + " " +
+                                  quote((tmp / "board/demo.kicad_pcb").string())));
+    CHECK(ordered["meta"]["old"]["path"] == "board/trial.kicad_pcb");
+    CHECK(ordered["meta"]["new"]["path"] == "hw/demo.kicad_pcb");
+
+    write_text(tmp / "board/disk only/a.kicad_pcb", read_text(fixture("v2/demo.kicad_pcb")));
+    write_text(tmp / "board/disk only/a.kicad_sch", read_text(fixture("v2/demo.kicad_sch")));
+    auto out = tmp / "diff.json";
+    auto local = run_kigit(cmd + " -q -o " + quote(out.string()) + " " + quote("LOCAL:board/disk only/a.kicad_pcb") +
+                           " HEAD demo.kicad_pcb");
+    REQUIRE_MESSAGE(local.code == 0, local.err);
+    CHECK(local.out.find("diff.json") != std::string::npos);
+    auto disk = json::parse(read_text(out));
+    CHECK(disk["meta"]["old"]["path"] == "board/demo.kicad_pcb");
+    CHECK(disk["meta"]["new"]["local"] == true);
+    CHECK(disk["meta"]["new"]["path"] == "board/disk only/a.kicad_pcb");
+    CHECK(disk["schematic"]["new"].is_object());
+    auto mixed = parse(run_kigit(cmd + " -o - HEAD:board/trial.kicad_pcb LOCAL demo.kicad_pcb"));
+    CHECK(mixed["meta"]["new"]["path"] == "board/demo.kicad_pcb");
+}
+
+TEST_CASE("REV:PATH rejects missing boards, absolute paths, traversal and ranges") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    std::string cmd = "--no-log --json -o - -C " + quote(tmp.path().string()) + " ";
+    for (const std::string spec : {"HEAD:hw/demo.kicad_pcb", "LOCAL:hw/demo.kicad_pcb"}) {
+        CAPTURE(spec);
+        auto missing = run_kigit(cmd + spec + " HEAD:board/demo.kicad_pcb");
+        CHECK(missing.code == 1);
+        CHECK(missing.out.empty());
+        CHECK(missing.err.find("does not exist or cannot be read at " + spec) != std::string::npos);
+    }
+    for (const std::string spec : {"HEAD:/board/demo.kicad_pcb", "LOCAL:board/../board/demo.kicad_pcb",
+                                   "HEAD:C:/board/demo.kicad_pcb", "HEAD:board\\demo.kicad_pcb"}) {
+        CAPTURE(spec);
+        auto bad = run_kigit(cmd + quote(spec) + " HEAD:board/demo.kicad_pcb");
+        CHECK(bad.code == 1);
+        CHECK(bad.err.find("invalid board path") != std::string::npos);
+    }
+    for (const std::string spec : {"HEAD..HEAD:board/demo.kicad_pcb", "HEAD:board/demo.kicad_pcb..HEAD",
+                                   "HEAD:board/demo.kicad_pcb"}) {
+        CAPTURE(spec);
+        auto bad = run_kigit(cmd + spec);
+        CHECK(bad.code == 2);
+        CHECK(bad.err.find("two separate revision arguments") != std::string::npos);
+    }
+}
+
+TEST_CASE("drive-letter and existing colon paths are board file arguments") {
+    TempDir tmp;
+    write_text(tmp / "plain.kicad_pcb", read_text(fixture("v2/demo.kicad_pcb")));
+    std::string args = " --no-log --json -o - plain.kicad_pcb -C " + quote(tmp.path().string());
+    for (const std::string path : {"C:\\no-such-dir\\old.kicad_pcb", "C:/no-such-dir/old.kicad_pcb"}) {
+        CAPTURE(path);
+        auto bad = run_kigit(quote(path) + args);
+        CHECK(bad.code == 1);
+        CHECK(bad.err.find("no such board file") != std::string::npos);
+    }
+#ifndef _WIN32
+    write_text(tmp / "HEAD:existing.kicad_pcb", read_text(fixture("v1/demo.kicad_pcb")));
+    auto existing = parse(run_kigit("HEAD:existing.kicad_pcb" + args));
+    CHECK(existing["meta"]["old"]["local"] == true);
+    CHECK(existing["meta"]["old"]["short"] == "HEAD:existing");
+#endif
+}
+
+TEST_CASE("--boards compares content at two revisions, including the working tree") {
+    TempDir tmp;
+    make_fixture_repo(tmp.path());
+    write_text(tmp / ".gitignore", "ignored/\n");
+    write_text(tmp / "board/same.kicad_pcb", "same\n");
+    write_text(tmp / "board/remove.kicad_pcb", "removed\n");
+    write_text(tmp / "board/.history/backup.kicad_pcb", "skipped\n");
+    fixture_git(tmp, {"add", "-A"});
+    fixture_git(tmp, {"commit", "-qm", "older boards"});
+    write_text(tmp / "board/demo.kicad_pcb", "changed\n");
+    write_text(tmp / "board/add board.kicad_pcb", "added\n");
+    fs::remove(tmp / "board/remove.kicad_pcb");
+    fixture_git(tmp, {"add", "-A"});
+    fixture_git(tmp, {"commit", "-qm", "newer boards"});
+    std::string cmd = "--no-log -C " + quote((tmp / "board").string()) + " --boards ";
+    auto expected = json::array({
+        {{"path", "board/add board.kicad_pcb"}, {"old", false}, {"new", true}, {"status", "added"}},
+        {{"path", "board/demo.kicad_pcb"}, {"old", true}, {"new", true}, {"status", "changed"}},
+        {{"path", "board/remove.kicad_pcb"}, {"old", true}, {"new", false}, {"status", "removed"}},
+        {{"path", "board/same.kicad_pcb"}, {"old", true}, {"new", true}, {"status", "same"}},
+    });
+    CHECK(parse(run_kigit(cmd + "HEAD~1 HEAD"))["boards"] == expected);
+
+    fs::rename(tmp / "board/add board.kicad_pcb", tmp / "board/untracked.kicad_pcb");
+    write_text(tmp / "board/demo.kicad_pcb", "unstaged change\n");
+    write_text(tmp / "board/build/backup.kicad_pcb", "skipped\n");
+    write_text(tmp / "ignored/ignored.kicad_pcb", "ignored\n");
+    expected[0]["old"] = true;
+    expected[0]["new"] = false;
+    expected[0]["status"] = "removed";
+    expected.erase(2);
+    expected.push_back({{"path", "board/untracked.kicad_pcb"}, {"old", false}, {"new", true}, {"status", "added"}});
+    CHECK(parse(run_kigit(cmd + "HEAD LOCAL"))["boards"] == expected);
+    std::swap(expected[0]["old"], expected[0]["new"]);
+    std::swap(expected[3]["old"], expected[3]["new"]);
+    expected[0]["status"] = "added";
+    expected[3]["status"] = "removed";
+    CHECK(parse(run_kigit(cmd + "LOCAL HEAD"))["boards"] == expected);
+    CHECK(run_kigit(cmd + "HEAD").code == 2);
+
+    for (int i = 0; i < 12; ++i)
+        write_text(tmp / ("more/" + std::to_string(i) + ".kicad_pcb"), "untracked\n");
+    auto log = tmp / "calls.log";
+    auto many = parse(run_kigit("--log-level debug --log-file " + quote(log.string()) +
+                              " -C " + quote(tmp.path().string()) + " --boards HEAD LOCAL"));
+    CHECK(many["boards"].size() == 16);
+    auto session = read_text(log);
+    int git_calls = 0;
+    for (size_t i = 0; (i = session.find("[debug] $ git -C ", i)) != std::string::npos; ++i) ++git_calls;
+    CHECK(git_calls > 0);
+    CHECK(git_calls <= 6);
 }
 
 TEST_CASE("the HTML page goes to stdout with -o -") {
